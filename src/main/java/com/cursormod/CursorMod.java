@@ -4,7 +4,10 @@ import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
@@ -32,6 +35,7 @@ import java.util.UUID;
 
 public class CursorMod implements ModInitializer {
     public static final String MOD_ID = "cursormod";
+    public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     public static final EntityType<CursorEntity> CURSOR = Registry.register(
             Registries.ENTITY_TYPE,
@@ -65,6 +69,12 @@ public class CursorMod implements ModInitializer {
         });
 
         ServerTickEvents.END_SERVER_TICK.register(CursorMod::tickServer);
+        ServerLifecycleEvents.SERVER_STARTED.register(Settings::load);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            SWARMS.values().forEach(SwarmController::removeAll);
+            SWARMS.clear();
+            Settings.unload();
+        });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             SwarmController s = SWARMS.remove(handler.getPlayer().getUuid());

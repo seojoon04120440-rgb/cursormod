@@ -83,6 +83,7 @@ public final class AutoCrafter {
             if ((r = armorUpgrade(p, options)) != null) return r;
         }
 
+        if (count(p, Items.CLOCK) == 0 && (r = craftItem(p, Items.CLOCK)) != null) return r;
         if (count(p, Items.NETHERITE_SCRAP) >= 4 && (r = craftItem(p, Items.NETHERITE_INGOT)) != null) return r;
         if (count(p, Items.BLAZE_POWDER) < 2 && (r = craftItem(p, Items.BLAZE_POWDER)) != null) return r;
         if (count(p, Items.ENDER_EYE) < 12 && (r = craftItem(p, Items.ENDER_EYE)) != null) return r;

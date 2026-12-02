@@ -17,6 +17,7 @@ import net.minecraft.fluid.Fluids;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.particle.BlockStateParticleEffect;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -71,7 +72,11 @@ public class SwarmController {
 
     // jobs
     private final LinkedHashSet<BlockPos> mineQueue = new LinkedHashSet<>();
-    private int mineCooldown = 0;
+    private BlockPos breakingPos = null;
+    private float breakProgress = 0;
+    private int breakerId = 0;
+    /** How far in front of the eyes the "screen plane" sits (shrinks when a wall is close). */
+    private double viewDist = 3.5;
     private final ArrayDeque<BuildStep> buildQueue = new ArrayDeque<>();
     private int timeDragTicks = 0;
     private long timeDragTarget = 0;
@@ -86,6 +91,11 @@ public class SwarmController {
 
     public SwarmController(UUID owner) {
         this.owner = owner;
+        boolean[] saved = Settings.get(owner);
+        if (saved != null) {
+            this.autoGather = saved[0];
+            this.pickupItems = saved[1];
+        }
     }
 
     // ------------------------------------------------------------------ main loop
@@ -98,6 +108,7 @@ public class SwarmController {
         if (cursors.isEmpty()) return;
 
         List<Vec3d> work = new ArrayList<>();
+        viewDist = computeViewDist(player, world);
 
         if (timeDragTicks > 0) {
             tickTimeDrag(player, world, work);
@@ -122,8 +133,12 @@ public class SwarmController {
             c.setTier(tier);
             if (work.isEmpty()) {
                 // idle: hover inside the player's view, like pointers resting on the screen
-                c.setTarget(screenPoint(player, c.jx * 1.5 + Math.sin(ticks * 0.05 + i) * 0.15,
-                        c.jy * 0.8 + Math.cos(ticks * 0.06 + i * 1.7) * 0.12));
+                // spread on a ring around the edge of the view so the crosshair stays clear
+                double theta = Math.atan2(c.jy, c.jx) + ticks * 0.004 + Math.sin(ticks * 0.03 + i) * 0.05;
+                double ring = 0.62 + 0.38 * Math.abs(c.jz);
+                double k = viewDist / 3.5;
+                c.setTarget(screenPoint(player, Math.cos(theta) * ring * 2.0 * k,
+                        Math.sin(theta) * ring * 1.1 * k + Math.sin(ticks * 0.07 + i) * 0.04, viewDist));
                 c.setClicking(false);
             } else {
                 Vec3d p = work.get(i % work.size());
@@ -136,14 +151,28 @@ public class SwarmController {
         }
     }
 
-    /** A point about 3.5 blocks in front of the eyes, shifted right/up in camera space. */
     private static Vec3d screenPoint(ServerPlayerEntity player, double right, double up) {
+        return screenPoint(player, right, up, 3.5);
+    }
+
+    /** Distance to the first wall straight ahead, so idle cursors never hide inside blocks. */
+    private static double computeViewDist(ServerPlayerEntity player, ServerWorld world) {
+        Vec3d eye = player.getEyePos();
+        Vec3d end = eye.add(player.getRotationVec(1.0f).multiply(3.5));
+        BlockHitResult hit = world.raycast(new RaycastContext(eye, end,
+                RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));
+        if (hit.getType() == HitResult.Type.MISS) return 3.5;
+        return MathHelper.clamp(hit.getPos().distanceTo(eye) - 0.4, 1.2, 3.5);
+    }
+
+    /** A point in front of the eyes, shifted right/up in camera space. */
+    private static Vec3d screenPoint(ServerPlayerEntity player, double right, double up, double dist) {
         Vec3d look = player.getRotationVec(1.0f);
         Vec3d rightVec = look.crossProduct(new Vec3d(0, 1, 0));
         if (rightVec.lengthSquared() < 1.0E-4) rightVec = new Vec3d(1, 0, 0);
         rightVec = rightVec.normalize();
         Vec3d upVec = rightVec.crossProduct(look).normalize();
-        return player.getEyePos().add(look.multiply(3.5)).add(rightVec.multiply(right)).add(upVec.multiply(up));
+        return player.getEyePos().add(look.multiply(dist)).add(rightVec.multiply(right)).add(upVec.multiply(up));
     }
 
     /** True if the point is inside the player's view cone. */
@@ -164,6 +193,7 @@ public class SwarmController {
 
     public void setPickup(ServerPlayerEntity player, boolean on) {
         pickupItems = on;
+        Settings.put(owner, autoGather, pickupItems);
         player.sendMessage(Text.literal(on ? "🖱 아이템 줍기: 켜짐" : "🖱 아이템 줍기: 꺼짐")
                 .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
     }
@@ -171,6 +201,7 @@ public class SwarmController {
     public void setAutoGather(ServerPlayerEntity player, boolean on) {
         autoGather = on;
         if (!on) mineQueue.clear();
+        Settings.put(owner, autoGather, pickupItems);
         player.sendMessage(Text.literal(on ? "🖱 자동 채집: 켜짐" : "🖱 자동 채집: 꺼짐")
                 .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
     }
@@ -246,6 +277,7 @@ public class SwarmController {
     }
 
     public void removeAll() {
+        breakingPos = null;
         cursors.forEach(Entity::discard);
         cursors.clear();
     }
@@ -380,23 +412,55 @@ public class SwarmController {
             work.add(Vec3d.ofCenter(p));
             if (++shown >= 3) break;
         }
-        if (--mineCooldown > 0) return;
-        mineCooldown = Math.max(1, 7 - cursors.size() / 6);
 
-        var it = mineQueue.iterator();
-        BlockPos pos = it.next();
-        it.remove();
-        if (pos.getSquaredDistance(player.getPos()) > 48 * 48) { mineQueue.clear(); return; }
+        BlockPos pos = mineQueue.iterator().next();
+        if (pos.getSquaredDistance(player.getPos()) > 48 * 48) {
+            mineQueue.clear();
+            clearCrack(world);
+            return;
+        }
         BlockState state = world.getBlockState(pos);
-        if (state.isAir() || world.getBlockEntity(pos) != null) return;
-        if (!canHarvest(world, pos, state) || !world.canPlayerModifyAt(player, pos)) return;
+        if (state.isAir() || world.getBlockEntity(pos) != null
+                || !canHarvest(world, pos, state) || !world.canPlayerModifyAt(player, pos)) {
+            mineQueue.remove(pos);
+            clearCrack(world);
+            return;
+        }
+        if (!pos.equals(breakingPos)) {
+            clearCrack(world);
+            breakingPos = pos;
+            breakProgress = 0;
+            breakerId = cursors.get(0).getId();
+        }
 
+        // the more cursors are clicking on it, and the better their tier, the faster it cracks
+        Vec3d center = Vec3d.ofCenter(pos);
+        int near = 0;
+        for (CursorEntity c : cursors) if (c.getPos().squaredDistanceTo(center) < 2.5 * 2.5) near++;
+        if (near == 0) return;
+        float hardness = Math.max(0.3f, state.getHardness(world, pos));
+        breakProgress += (1f + tier * 0.6f) * (0.6f + near * 0.25f) / (hardness * 4f);
+        world.setBlockBreakingInfo(breakerId, pos, Math.min(9, (int) (breakProgress * 10)));
+        if (ticks % 3 == 0) {
+            world.spawnParticles(new BlockStateParticleEffect(ParticleTypes.BLOCK, state),
+                    center.x, center.y, center.z, 4, 0.3, 0.3, 0.3, 0.05);
+            click(world, pos);
+        }
+        if (breakProgress < 1f) return;
+
+        mineQueue.remove(pos);
+        clearCrack(world);
         ItemStack tool = tool();
         List<ItemStack> drops = Block.getDroppedStacks(state, world, pos, null, player, tool);
         state.onStacksDropped(world, pos, tool, true);
         world.breakBlock(pos, false, player);
         for (ItemStack d : drops) give(player, d);
-        click(world, pos);
+    }
+
+    private void clearCrack(ServerWorld world) {
+        if (breakingPos != null) world.setBlockBreakingInfo(breakerId, breakingPos, -1);
+        breakingPos = null;
+        breakProgress = 0;
     }
 
     private void autoScan(ServerPlayerEntity player, ServerWorld world) {
@@ -435,8 +499,9 @@ public class SwarmController {
         if (craftAnim > 0) {
             craftAnim--;
             // a few cursors hover where the crafting popup appears (right of the crosshair)
-            work.add(screenPoint(player, 0.9, 0.2));
-            work.add(screenPoint(player, 1.3, -0.1));
+            double k = viewDist / 3.5;
+            work.add(screenPoint(player, 0.9 * k, 0.2 * k, viewDist));
+            work.add(screenPoint(player, 1.3 * k, -0.1 * k, viewDist));
         }
         if (ticks % 30 != 5 || craftAnim > 0) return;
 
@@ -488,17 +553,28 @@ public class SwarmController {
 
     private void tickItems(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
         if (!pickupItems) return;
-        if (ticks % 5 != 0 && work.size() > 0) return;
         List<ItemEntity> items = world.getEntitiesByClass(ItemEntity.class, player.getBoundingBox().expand(10),
-                e -> e.isAlive() && !e.cannotPickup() && e.getItemAge() > 10 && e.squaredDistanceTo(player) > 2.5
+                e -> e.isAlive() && !e.cannotPickup() && e.getItemAge() > 10 && e.squaredDistanceTo(player) > 1.5
                         && !thrownBy(e, player) && inView(player, e.getPos()));
         if (items.isEmpty()) return;
         items.sort(Comparator.comparingDouble((ItemEntity e) -> e.squaredDistanceTo(player)));
-        for (int i = 0; i < Math.min(2, items.size()); i++) work.add(items.get(i).getPos().add(0, 0.3, 0));
-        if (ticks % 5 == 0) {
-            ItemEntity it = items.get(0);
-            it.setPosition(player.getX(), player.getY() + 0.5, player.getZ());
-            it.setVelocity(Vec3d.ZERO);
+
+        Vec3d dest = player.getPos().add(0, 0.7, 0);
+        for (int i = 0; i < Math.min(3, items.size()); i++) {
+            ItemEntity item = items.get(i);
+            Vec3d at = item.getPos().add(0, 0.25, 0);
+            work.add(at);
+            // once a cursor has "grabbed" the item, it is carried toward the player
+            boolean grabbed = false;
+            for (CursorEntity c : cursors) {
+                if (c.getPos().squaredDistanceTo(at) < 1.2 * 1.2) { grabbed = true; break; }
+            }
+            if (!grabbed) continue;
+            Vec3d to = dest.subtract(item.getPos());
+            double d = to.length();
+            if (d < 1.0E-3) continue;
+            item.setVelocity(to.multiply(Math.min(0.55, 0.12 + d * 0.06) / d).add(0, 0.04, 0));
+            item.velocityModified = true;
         }
     }
 
