@@ -65,6 +65,7 @@ public class CursorMod implements ModInitializer {
                 SwarmController s = swarm(p);
                 if (payload.option() == TogglePayload.PICKUP) s.setPickup(p, !s.pickupItems);
                 else if (payload.option() == TogglePayload.AUTO_GATHER) s.setAutoGather(p, !s.autoGather);
+                else if (payload.option() == TogglePayload.AUTO_CRAFT) s.setAutoCraft(p, !s.autoCraft);
             });
         });
 
@@ -117,6 +118,13 @@ public class CursorMod implements ModInitializer {
                                         .executes(ctx -> {
                                             ServerPlayerEntity p = ctx.getSource().getPlayerOrThrow();
                                             swarm(p).setAutoGather(p, BoolArgumentType.getBool(ctx, "enabled"));
+                                            return 1;
+                                        })))
+                        .then(CommandManager.literal("craft")
+                                .then(CommandManager.argument("enabled", BoolArgumentType.bool())
+                                        .executes(ctx -> {
+                                            ServerPlayerEntity p = ctx.getSource().getPlayerOrThrow();
+                                            swarm(p).setAutoCraft(p, BoolArgumentType.getBool(ctx, "enabled"));
                                             return 1;
                                         })))
                         .then(CommandManager.literal("pickup")

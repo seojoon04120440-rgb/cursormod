@@ -12,6 +12,8 @@ import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.decoration.EndCrystalEntity;
 import net.minecraft.entity.mob.Angerable;
 import net.minecraft.entity.mob.Monster;
+import net.minecraft.entity.passive.TameableEntity;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.fluid.FluidState;
 import net.minecraft.fluid.Fluids;
 import net.minecraft.item.Item;
@@ -63,6 +65,7 @@ public class SwarmController {
 
     public boolean autoGather = true;
     public boolean pickupItems = true;
+    public boolean autoCraft = true;
     public int bonusCursors = 0;
 
     private int desired = 3;
@@ -95,6 +98,7 @@ public class SwarmController {
         if (saved != null) {
             this.autoGather = saved[0];
             this.pickupItems = saved[1];
+            this.autoCraft = saved[2];
         }
     }
 
@@ -193,7 +197,7 @@ public class SwarmController {
 
     public void setPickup(ServerPlayerEntity player, boolean on) {
         pickupItems = on;
-        Settings.put(owner, autoGather, pickupItems);
+        Settings.put(owner, autoGather, pickupItems, autoCraft);
         player.sendMessage(Text.literal(on ? "🖱 아이템 줍기: 켜짐" : "🖱 아이템 줍기: 꺼짐")
                 .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
     }
@@ -201,8 +205,15 @@ public class SwarmController {
     public void setAutoGather(ServerPlayerEntity player, boolean on) {
         autoGather = on;
         if (!on) mineQueue.clear();
-        Settings.put(owner, autoGather, pickupItems);
+        Settings.put(owner, autoGather, pickupItems, autoCraft);
         player.sendMessage(Text.literal(on ? "🖱 자동 채집: 켜짐" : "🖱 자동 채집: 꺼짐")
+                .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
+    }
+
+    public void setAutoCraft(ServerPlayerEntity player, boolean on) {
+        autoCraft = on;
+        Settings.put(owner, autoGather, pickupItems, autoCraft);
+        player.sendMessage(Text.literal(on ? "🖱 자동 제작: 켜짐" : "🖱 자동 제작: 꺼짐")
                 .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
     }
 
@@ -269,6 +280,10 @@ public class SwarmController {
             c.setTier(tier);
             c.touch();
             world.spawnEntity(c);
+            if (initialized) {
+                Vec3d at = c.getPos();
+                world.spawnParticles(ParticleTypes.END_ROD, at.x, at.y, at.z, 4, 0.05, 0.05, 0.05, 0.03);
+            }
             cursors.add(c);
         }
         while (cursors.size() > desired) {
@@ -284,7 +299,7 @@ public class SwarmController {
 
     public String describe() {
         return "커서 " + cursors.size() + "개 · 등급: " + TIER_NAMES[tier] + " · 자동 채집: " + (autoGather ? "켜짐" : "꺼짐")
-                + " · 아이템 줍기: " + (pickupItems ? "켜짐" : "꺼짐");
+                + " · 아이템 줍기: " + (pickupItems ? "켜짐" : "꺼짐") + " · 자동 제작: " + (autoCraft ? "켜짐" : "꺼짐");
     }
 
     // ------------------------------------------------------------------ combat
@@ -302,9 +317,14 @@ public class SwarmController {
                         && (e instanceof EnderDragonEntity || player.canSee(e))));
         if (end) targets.addAll(world.getEntitiesByClass(EndCrystalEntity.class, box,
                 e -> e.isAlive() && inView(player, e.getPos())));
-        if (targets.isEmpty()) return;
+
+        // whatever the player just hit (even an enderman or a cow), the swarm joins in
+        LivingEntity assist = assistTarget(player, range);
+        if (assist != null) targets.remove(assist);
+        if (targets.isEmpty() && assist == null) return;
 
         targets.sort(Comparator.comparingDouble((Entity e) -> e.squaredDistanceTo(player)));
+        if (assist != null) targets.add(0, assist);
         if (targets.size() > 4) targets = targets.subList(0, 4);
 
         DamageSource src = player.getDamageSources().playerAttack(player);
@@ -332,6 +352,15 @@ public class SwarmController {
             world.spawnParticles(ParticleTypes.CRIT, p.x, p.y, p.z, 6 + near, 0.4, 0.4, 0.4, 0.2);
             click(world, BlockPos.ofFloored(p));
         }
+    }
+
+    private static LivingEntity assistTarget(ServerPlayerEntity player, double range) {
+        LivingEntity t = player.getAttacking();
+        if (t == null || !t.isAlive() || t == player || t instanceof PlayerEntity) return null;
+        if (t instanceof TameableEntity pet && pet.isTamed()) return null;
+        if (player.age - player.getLastAttackTime() > 100) return null;
+        if (t.squaredDistanceTo(player) > range * range) return null;
+        return t;
     }
 
     private static Vec3d aimPoint(Entity e) {
@@ -503,7 +532,7 @@ public class SwarmController {
             work.add(screenPoint(player, 0.9 * k, 0.2 * k, viewDist));
             work.add(screenPoint(player, 1.3 * k, -0.1 * k, viewDist));
         }
-        if (ticks % 30 != 5 || craftAnim > 0) return;
+        if (!autoCraft || ticks % 30 != 5 || craftAnim > 0) return;
 
         AutoCrafter.Result made = AutoCrafter.craftNext(player);
         if (made == null) made = AutoCrafter.smelt(player, fuel);

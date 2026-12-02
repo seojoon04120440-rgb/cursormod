@@ -16,6 +16,7 @@ import org.lwjgl.glfw.GLFW;
 public class CursorModClient implements ClientModInitializer {
     private static KeyBinding togglePickup;
     private static KeyBinding toggleAuto;
+    private static KeyBinding toggleCraft;
 
     @Override
     public void onInitializeClient() {
@@ -25,6 +26,8 @@ public class CursorModClient implements ClientModInitializer {
                 "key.cursormod.pickup", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_K, "category.cursormod"));
         toggleAuto = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.cursormod.auto", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_J, "category.cursormod"));
+        toggleCraft = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.cursormod.craft", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_L, "category.cursormod"));
 
         ClientPlayNetworking.registerGlobalReceiver(CraftShowPayload.ID,
                 (payload, context) -> context.client().execute(() -> CraftHud.enqueue(payload)));
@@ -34,6 +37,7 @@ public class CursorModClient implements ClientModInitializer {
             if (client.player == null) return;
             while (togglePickup.wasPressed()) ClientPlayNetworking.send(new TogglePayload(TogglePayload.PICKUP));
             while (toggleAuto.wasPressed()) ClientPlayNetworking.send(new TogglePayload(TogglePayload.AUTO_GATHER));
+            while (toggleCraft.wasPressed()) ClientPlayNetworking.send(new TogglePayload(TogglePayload.AUTO_CRAFT));
         });
 
         HudRenderCallback.EVENT.register(CraftHud::render);

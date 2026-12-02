@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Per-player toggles (auto gather, item pickup), saved in the world folder as cursormod_settings.txt. */
+/** Per-player toggles (auto gather, item pickup, auto craft), saved in the world folder as cursormod_settings.txt. */
 public final class Settings {
     private Settings() { }
 
@@ -27,10 +27,11 @@ public final class Settings {
         try {
             for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
                 String[] parts = line.trim().split(" ");
-                if (parts.length != 3) continue;
+                if (parts.length < 3) continue;
                 try {
+                    boolean craft = parts.length < 4 || Boolean.parseBoolean(parts[3]);
                     DATA.put(UUID.fromString(parts[0]),
-                            new boolean[]{Boolean.parseBoolean(parts[1]), Boolean.parseBoolean(parts[2])});
+                            new boolean[]{Boolean.parseBoolean(parts[1]), Boolean.parseBoolean(parts[2]), craft});
                 } catch (IllegalArgumentException ignored) {
                 }
             }
@@ -48,11 +49,11 @@ public final class Settings {
         return DATA.get(id);
     }
 
-    public static void put(UUID id, boolean autoGather, boolean pickup) {
-        DATA.put(id, new boolean[]{autoGather, pickup});
+    public static void put(UUID id, boolean autoGather, boolean pickup, boolean craft) {
+        DATA.put(id, new boolean[]{autoGather, pickup, craft});
         if (file == null) return;
         List<String> lines = new ArrayList<>();
-        DATA.forEach((k, v) -> lines.add(k + " " + v[0] + " " + v[1]));
+        DATA.forEach((k, v) -> lines.add(k + " " + v[0] + " " + v[1] + " " + v[2]));
         try {
             Files.write(file, lines, StandardCharsets.UTF_8);
         } catch (IOException e) {
