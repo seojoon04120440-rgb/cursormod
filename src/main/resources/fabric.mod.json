@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "cursormod",
+  "version": "${version}",
+  "name": "Cursor Mod",
+  "description": "A swarm of mouse cursors mines, crafts, fights and even drags the sun for you.",
+  "authors": ["you"],
+  "license": "MIT",
+  "icon": "assets/cursormod/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.cursormod.CursorMod"],
+    "client": ["com.cursormod.client.CursorModClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

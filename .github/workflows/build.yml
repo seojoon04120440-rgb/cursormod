@@ -1,0 +1,43 @@
+name: Build mod jar
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build
+        run: |
+          chmod +x ./gradlew
+          ./gradlew build --no-daemon
+
+      - name: Upload jar (Actions artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cursormod
+          path: build/libs/*.jar
+
+      - name: Publish to Releases (latest)
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Cursor Mod (latest build)
+          prerelease: false
+          make_latest: true
+          files: build/libs/cursormod-*[0-9].jar
