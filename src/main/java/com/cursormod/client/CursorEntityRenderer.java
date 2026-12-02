@@ -36,7 +36,7 @@ public class CursorEntityRenderer extends EntityRenderer<CursorEntity> {
                        VertexConsumerProvider vertexConsumers, int light) {
         matrices.push();
         matrices.multiply(this.dispatcher.getRotation());
-        float s = entity.isClicking() ? 0.42f : 0.55f;
+        float s = entity.isClicking() ? 0.24f : 0.3f;
         matrices.scale(s, s, s);
 
         MatrixStack.Entry entry = matrices.peek();

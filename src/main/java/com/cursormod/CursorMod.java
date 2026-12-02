@@ -7,7 +7,11 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import com.cursormod.net.CraftShowPayload;
+import com.cursormod.net.TogglePayload;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.SpawnGroup;
 import net.minecraft.item.ItemStack;
@@ -49,6 +53,17 @@ public class CursorMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        PayloadTypeRegistry.playS2C().register(CraftShowPayload.ID, CraftShowPayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(TogglePayload.ID, TogglePayload.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(TogglePayload.ID, (payload, context) -> {
+            ServerPlayerEntity p = context.player();
+            context.server().execute(() -> {
+                SwarmController s = swarm(p);
+                if (payload.option() == TogglePayload.PICKUP) s.setPickup(p, !s.pickupItems);
+                else if (payload.option() == TogglePayload.AUTO_GATHER) s.setAutoGather(p, !s.autoGather);
+            });
+        });
+
         ServerTickEvents.END_SERVER_TICK.register(CursorMod::tickServer);
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
@@ -91,10 +106,14 @@ public class CursorMod implements ModInitializer {
                                 .then(CommandManager.argument("enabled", BoolArgumentType.bool())
                                         .executes(ctx -> {
                                             ServerPlayerEntity p = ctx.getSource().getPlayerOrThrow();
-                                            boolean on = BoolArgumentType.getBool(ctx, "enabled");
-                                            swarm(p).autoGather = on;
-                                            ctx.getSource().sendFeedback(() -> Text.literal(
-                                                    on ? "커서 자동 채집: 켜짐" : "커서 자동 채집: 꺼짐"), false);
+                                            swarm(p).setAutoGather(p, BoolArgumentType.getBool(ctx, "enabled"));
+                                            return 1;
+                                        })))
+                        .then(CommandManager.literal("pickup")
+                                .then(CommandManager.argument("enabled", BoolArgumentType.bool())
+                                        .executes(ctx -> {
+                                            ServerPlayerEntity p = ctx.getSource().getPlayerOrThrow();
+                                            swarm(p).setPickup(p, BoolArgumentType.getBool(ctx, "enabled"));
                                             return 1;
                                         })))
                         .then(CommandManager.literal("bonus")

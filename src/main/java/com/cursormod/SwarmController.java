@@ -30,6 +30,11 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import com.cursormod.net.CraftShowPayload;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.world.World;
 
 import java.util.ArrayDeque;
@@ -56,6 +61,7 @@ public class SwarmController {
     private final List<CursorEntity> cursors = new ArrayList<>();
 
     public boolean autoGather = true;
+    public boolean pickupItems = true;
     public int bonusCursors = 0;
 
     private int desired = 3;
@@ -69,11 +75,12 @@ public class SwarmController {
     private final ArrayDeque<BuildStep> buildQueue = new ArrayDeque<>();
     private int timeDragTicks = 0;
     private long timeDragTarget = 0;
-    private BlockPos craftSpot = null;
     private int craftAnim = 0;
     private BlockPos lavaSpot = null;
     private int lavaAnim = 0;
-    final int[] fuelBudget = {0};
+    private final AutoCrafter.FuelState fuel = new AutoCrafter.FuelState();
+    /** cos of the half-angle of the "on screen" cone (about 40 degrees). */
+    private static final double VIEW_COS = 0.76;
 
     private record BuildStep(BlockPos pos, BlockState state) { }
 
@@ -114,11 +121,9 @@ public class SwarmController {
             c.touch();
             c.setTier(tier);
             if (work.isEmpty()) {
-                // idle: orbit around the player like a cloud of pointers
-                double a = ticks * 0.045 + i * (Math.PI * 2 / n);
-                double r = 1.8 + (i % 3) * 0.7;
-                double y = player.getY() + 1.1 + (i % 4) * 0.35 + Math.sin(ticks * 0.08 + i) * 0.25;
-                c.setTarget(new Vec3d(player.getX() + Math.cos(a) * r, y, player.getZ() + Math.sin(a) * r));
+                // idle: hover inside the player's view, like pointers resting on the screen
+                c.setTarget(screenPoint(player, c.jx * 1.5 + Math.sin(ticks * 0.05 + i) * 0.15,
+                        c.jy * 0.8 + Math.cos(ticks * 0.06 + i * 1.7) * 0.12));
                 c.setClicking(false);
             } else {
                 Vec3d p = work.get(i % work.size());
@@ -129,6 +134,45 @@ public class SwarmController {
                 c.setClicking(near && ((ticks + i) % 6) < 2);
             }
         }
+    }
+
+    /** A point about 3.5 blocks in front of the eyes, shifted right/up in camera space. */
+    private static Vec3d screenPoint(ServerPlayerEntity player, double right, double up) {
+        Vec3d look = player.getRotationVec(1.0f);
+        Vec3d rightVec = look.crossProduct(new Vec3d(0, 1, 0));
+        if (rightVec.lengthSquared() < 1.0E-4) rightVec = new Vec3d(1, 0, 0);
+        rightVec = rightVec.normalize();
+        Vec3d upVec = rightVec.crossProduct(look).normalize();
+        return player.getEyePos().add(look.multiply(3.5)).add(rightVec.multiply(right)).add(upVec.multiply(up));
+    }
+
+    /** True if the point is inside the player's view cone. */
+    private static boolean inView(ServerPlayerEntity player, Vec3d point) {
+        Vec3d d = point.subtract(player.getEyePos());
+        double len = d.length();
+        if (len < 1.0E-3) return true;
+        return d.multiply(1 / len).dotProduct(player.getRotationVec(1.0f)) > VIEW_COS;
+    }
+
+    /** True if nothing blocks the line from the eyes to this block. */
+    private static boolean canSeeBlock(ServerPlayerEntity player, ServerWorld world, BlockPos pos) {
+        Vec3d eye = player.getEyePos();
+        BlockHitResult hit = world.raycast(new RaycastContext(eye, Vec3d.ofCenter(pos),
+                RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));
+        return hit.getType() == HitResult.Type.MISS || hit.getBlockPos().equals(pos);
+    }
+
+    public void setPickup(ServerPlayerEntity player, boolean on) {
+        pickupItems = on;
+        player.sendMessage(Text.literal(on ? "🖱 아이템 줍기: 켜짐" : "🖱 아이템 줍기: 꺼짐")
+                .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
+    }
+
+    public void setAutoGather(ServerPlayerEntity player, boolean on) {
+        autoGather = on;
+        if (!on) mineQueue.clear();
+        player.sendMessage(Text.literal(on ? "🖱 자동 채집: 켜짐" : "🖱 자동 채집: 꺼짐")
+                .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
     }
 
     // ------------------------------------------------------------------ swarm size / tier
@@ -190,8 +234,7 @@ public class SwarmController {
         cursors.removeIf(c -> c.isRemoved() || c.getWorld() != world);
         while (cursors.size() < desired) {
             CursorEntity c = new CursorEntity(CursorMod.CURSOR, world);
-            c.setPosition(player.getX() + (world.random.nextDouble() - 0.5) * 2,
-                    player.getEyeY(), player.getZ() + (world.random.nextDouble() - 0.5) * 2);
+            c.setPosition(screenPoint(player, (world.random.nextDouble() - 0.5) * 3, (world.random.nextDouble() - 0.5) * 1.6));
             c.setTier(tier);
             c.touch();
             world.spawnEntity(c);
@@ -208,7 +251,8 @@ public class SwarmController {
     }
 
     public String describe() {
-        return "커서 " + cursors.size() + "개 · 등급: " + TIER_NAMES[tier] + " · 자동 채집: " + (autoGather ? "켜짐" : "꺼짐");
+        return "커서 " + cursors.size() + "개 · 등급: " + TIER_NAMES[tier] + " · 자동 채집: " + (autoGather ? "켜짐" : "꺼짐")
+                + " · 아이템 줍기: " + (pickupItems ? "켜짐" : "꺼짐");
     }
 
     // ------------------------------------------------------------------ combat
@@ -221,8 +265,11 @@ public class SwarmController {
         List<Entity> targets = new ArrayList<>();
         targets.addAll(world.getEntitiesByClass(LivingEntity.class, box, e ->
                 e instanceof Monster && e.isAlive()
-                        && !(e instanceof Angerable a && !a.hasAngerTime())));
-        if (end) targets.addAll(world.getEntitiesByClass(EndCrystalEntity.class, box, Entity::isAlive));
+                        && !(e instanceof Angerable a && !a.hasAngerTime())
+                        && inView(player, aimPoint(e))
+                        && (e instanceof EnderDragonEntity || player.canSee(e))));
+        if (end) targets.addAll(world.getEntitiesByClass(EndCrystalEntity.class, box,
+                e -> e.isAlive() && inView(player, e.getPos())));
         if (targets.isEmpty()) return;
 
         targets.sort(Comparator.comparingDouble((Entity e) -> e.squaredDistanceTo(player)));
@@ -362,7 +409,9 @@ public class SwarmController {
             boolean ore = !log && isOre(s);
             if (!log && !ore) continue;
             if (ore && !exposed(world, p)) continue;
+            if (!inView(player, Vec3d.ofCenter(p))) continue;
             if (!canHarvest(world, p, s)) continue;
+            if (!canSeeBlock(player, world, p)) continue;
             double d = p.getSquaredDistance(player.getPos());
             if (d < bestDist) { bestDist = d; best = p.toImmutable(); }
         }
@@ -383,31 +432,21 @@ public class SwarmController {
     // ------------------------------------------------------------------ crafting & smelting
 
     private void tickCrafting(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
-        if (craftAnim > 0 && craftSpot != null) {
+        if (craftAnim > 0) {
             craftAnim--;
-            work.add(Vec3d.ofCenter(craftSpot).add(0, 0.7, 0));
-            work.add(Vec3d.ofCenter(craftSpot).add(0.3, 0.9, -0.3));
+            // a few cursors hover where the crafting popup appears (right of the crosshair)
+            work.add(screenPoint(player, 0.9, 0.2));
+            work.add(screenPoint(player, 1.3, -0.1));
         }
-        if (ticks % 20 != 5) return;
+        if (ticks % 30 != 5 || craftAnim > 0) return;
 
-        BlockPos table = findNearby(world, player.getBlockPos(), 4, Blocks.CRAFTING_TABLE);
-        BlockPos furnace = findNearby(world, player.getBlockPos(), 4, Blocks.FURNACE);
-        boolean hasFurnace = furnace != null || AutoCrafter.count(player, Items.FURNACE) > 0;
+        AutoCrafter.Result made = AutoCrafter.craftNext(player);
+        if (made == null) made = AutoCrafter.smelt(player, fuel);
+        if (made == null) return;
 
-        Text made = null;
-        if (table != null) {
-            made = AutoCrafter.craftNext(player);
-            if (made != null) craftSpot = table;
-        }
-        if (made == null && hasFurnace) {
-            made = AutoCrafter.smelt(player, fuelBudget);
-            if (made != null) craftSpot = furnace != null ? furnace : player.getBlockPos();
-        }
-        if (made != null) {
-            craftAnim = 18;
-            player.sendMessage(Text.literal("🖱 커서가 ").append(made).append(" 을(를) 만들었어요").formatted(Formatting.GREEN), true);
-            click(world, craftSpot);
-        }
+        craftAnim = 26;
+        ServerPlayNetworking.send(player, new CraftShowPayload(made.kind(), tier, made.slots(), made.result()));
+        click(world, player.getBlockPos());
     }
 
     private static BlockPos findNearby(ServerWorld world, BlockPos c, int r, Block block) {
@@ -432,7 +471,7 @@ public class SwarmController {
         double bestDist = Double.MAX_VALUE;
         for (BlockPos p : BlockPos.iterate(c.add(-5, -3, -5), c.add(5, 2, 5))) {
             FluidState f = world.getFluidState(p);
-            if (f.isOf(Fluids.LAVA) && f.isStill()) {
+            if (f.isOf(Fluids.LAVA) && f.isStill() && inView(player, Vec3d.ofCenter(p))) {
                 double d = p.getSquaredDistance(player.getPos());
                 if (d < bestDist) { bestDist = d; best = p.toImmutable(); }
             }
@@ -448,9 +487,11 @@ public class SwarmController {
     // ------------------------------------------------------------------ item collection
 
     private void tickItems(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
+        if (!pickupItems) return;
         if (ticks % 5 != 0 && work.size() > 0) return;
         List<ItemEntity> items = world.getEntitiesByClass(ItemEntity.class, player.getBoundingBox().expand(10),
-                e -> e.isAlive() && !e.cannotPickup() && e.getItemAge() > 10 && e.squaredDistanceTo(player) > 2.5);
+                e -> e.isAlive() && !e.cannotPickup() && e.getItemAge() > 10 && e.squaredDistanceTo(player) > 2.5
+                        && !thrownBy(e, player) && inView(player, e.getPos()));
         if (items.isEmpty()) return;
         items.sort(Comparator.comparingDouble((ItemEntity e) -> e.squaredDistanceTo(player)));
         for (int i = 0; i < Math.min(2, items.size()); i++) work.add(items.get(i).getPos().add(0, 0.3, 0));
@@ -459,6 +500,12 @@ public class SwarmController {
             it.setPosition(player.getX(), player.getY() + 0.5, player.getZ());
             it.setVelocity(Vec3d.ZERO);
         }
+    }
+
+    /** Items the player dropped themselves are left alone. */
+    private static boolean thrownBy(ItemEntity item, ServerPlayerEntity player) {
+        Entity owner = item.getOwner();
+        return owner != null && owner.getUuid().equals(player.getUuid());
     }
 
     // ------------------------------------------------------------------ sun / moon dragging

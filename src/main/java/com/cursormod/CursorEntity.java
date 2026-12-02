@@ -74,7 +74,7 @@ public class CursorEntity extends Entity {
             if (len > 48) {
                 this.setPosition(target);
             } else if (len > 1.0E-3) {
-                double speed = Math.min(len * 0.35, 1.6);
+                double speed = Math.min(len * 0.4, 2.5);
                 this.setPosition(pos.add(d.multiply(speed / len)));
             }
         }

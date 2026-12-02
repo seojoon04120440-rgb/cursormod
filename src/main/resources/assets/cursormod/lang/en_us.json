@@ -1,1 +1,6 @@
-{ "entity.cursormod.cursor": "Cursor" }
+{
+  "entity.cursormod.cursor": "Cursor",
+  "category.cursormod": "Cursor Mod",
+  "key.cursormod.pickup": "Toggle item pickup",
+  "key.cursormod.auto": "Toggle auto gathering"
+}

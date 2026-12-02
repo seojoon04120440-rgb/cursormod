@@ -10,23 +10,33 @@ import net.minecraft.recipe.CraftingRecipe;
 import net.minecraft.recipe.Ingredient;
 import net.minecraft.recipe.RecipeEntry;
 import net.minecraft.recipe.RecipeType;
+import net.minecraft.recipe.ShapedRecipe;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.registry.tag.TagKey;
 import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.text.Text;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
 /**
- * What the cursors craft when the player stands near a crafting table:
+ * What the cursors craft automatically (no crafting table needed):
  * a fixed progression (planks -> sticks -> better tools -> armor -> eyes of ender),
  * using the game's own recipes so ingredient variants just work.
  */
 public final class AutoCrafter {
     private AutoCrafter() { }
+
+    /** What was made, plus the 9-slot grid (crafting) or [input, fuel] (furnace) to show in the popup. */
+    public record Result(int kind, List<ItemStack> slots, ItemStack result) { }
+
+    /** Smelting fuel left over between batches. */
+    public static final class FuelState {
+        int budget = 0;
+        Item last = Items.COAL;
+    }
 
     private static final Item[] PICKAXES = {Items.DIAMOND_PICKAXE, Items.IRON_PICKAXE, Items.STONE_PICKAXE, Items.WOODEN_PICKAXE};
     private static final Item[] SWORDS = {Items.DIAMOND_SWORD, Items.IRON_SWORD, Items.STONE_SWORD, Items.WOODEN_SWORD};
@@ -53,74 +63,93 @@ public final class AutoCrafter {
             Map.entry(Items.POTATO, Items.BAKED_POTATO));
 
     /** Crafts the single most useful next item. Returns its name, or null if nothing was craftable. */
-    public static Text craftNext(ServerPlayerEntity p) {
-        ItemStack r;
+    public static Result craftNext(ServerPlayerEntity p) {
+        Result r;
 
         if (countTag(p, ItemTags.PLANKS) < 12 && countTag(p, ItemTags.LOGS) > 0
-                && (r = craft(p, s -> s.isIn(ItemTags.PLANKS))) != null) return r.getName();
-        if (count(p, Items.STICK) < 8 && (r = craftItem(p, Items.STICK)) != null) return r.getName();
+                && (r = craft(p, s -> s.isIn(ItemTags.PLANKS))) != null) return r;
+        if (count(p, Items.STICK) < 8 && (r = craftItem(p, Items.STICK)) != null) return r;
 
-        if ((r = upgrade(p, PICKAXES)) != null) return r.getName();
-        if ((r = upgrade(p, SWORDS)) != null) return r.getName();
-        if ((r = upgrade(p, AXES)) != null) return r.getName();
+        if ((r = upgrade(p, PICKAXES)) != null) return r;
+        if ((r = upgrade(p, SWORDS)) != null) return r;
+        if ((r = upgrade(p, AXES)) != null) return r;
 
-        if (count(p, Items.FURNACE) == 0 && (r = craftItem(p, Items.FURNACE)) != null) return r.getName();
-        if (count(p, Items.TORCH) < 16 && (r = craftItem(p, Items.TORCH)) != null) return r.getName();
+        if (count(p, Items.TORCH) < 16 && (r = craftItem(p, Items.TORCH)) != null) return r;
         if (count(p, Items.BUCKET) + count(p, Items.WATER_BUCKET) + count(p, Items.LAVA_BUCKET) == 0
-                && (r = craftItem(p, Items.BUCKET)) != null) return r.getName();
-        if (count(p, Items.FLINT_AND_STEEL) == 0 && (r = craftItem(p, Items.FLINT_AND_STEEL)) != null) return r.getName();
+                && (r = craftItem(p, Items.BUCKET)) != null) return r;
+        if (count(p, Items.FLINT_AND_STEEL) == 0 && (r = craftItem(p, Items.FLINT_AND_STEEL)) != null) return r;
 
         for (Item[] options : ARMOR) {
-            if ((r = armorUpgrade(p, options)) != null) return r.getName();
+            if ((r = armorUpgrade(p, options)) != null) return r;
         }
 
-        if (count(p, Items.NETHERITE_SCRAP) >= 4 && (r = craftItem(p, Items.NETHERITE_INGOT)) != null) return r.getName();
-        if (count(p, Items.BLAZE_POWDER) < 2 && (r = craftItem(p, Items.BLAZE_POWDER)) != null) return r.getName();
-        if (count(p, Items.ENDER_EYE) < 12 && (r = craftItem(p, Items.ENDER_EYE)) != null) return r.getName();
+        if (count(p, Items.NETHERITE_SCRAP) >= 4 && (r = craftItem(p, Items.NETHERITE_INGOT)) != null) return r;
+        if (count(p, Items.BLAZE_POWDER) < 2 && (r = craftItem(p, Items.BLAZE_POWDER)) != null) return r;
+        if (count(p, Items.ENDER_EYE) < 12 && (r = craftItem(p, Items.ENDER_EYE)) != null) return r;
         return null;
     }
 
     /** Smelts up to 8 items of one stack, paying with coal / charcoal / wood. */
-    public static Text smelt(ServerPlayerEntity p, int[] fuelBudget) {
+    public static Result smelt(ServerPlayerEntity p, FuelState fuel) {
         PlayerInventory inv = p.getInventory();
         for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
             ItemStack s = inv.getStack(i);
             Item out = SMELT.get(s.getItem());
             if (out == null) continue;
             int n = Math.min(8, s.getCount());
-            while (fuelBudget[0] < n) {
-                if (remove(p, Items.COAL, 1) || remove(p, Items.CHARCOAL, 1)) fuelBudget[0] += 8;
-                else if (removeTag(p, ItemTags.LOGS) || removeTag(p, ItemTags.PLANKS)) fuelBudget[0] += 1;
-                else break;
+            while (fuel.budget < n) {
+                Item used = takeFuel(p);
+                if (used == null) break;
+                fuel.last = used;
+                fuel.budget += (used == Items.COAL || used == Items.CHARCOAL) ? 8 : 1;
             }
-            n = Math.min(n, fuelBudget[0]);
+            n = Math.min(n, fuel.budget);
             if (n <= 0) return null;
-            fuelBudget[0] -= n;
+            fuel.budget -= n;
+            ItemStack input = s.copyWithCount(n);
             s.decrement(n);
             ItemStack result = new ItemStack(out, n);
-            Text name = result.getName();
+            ItemStack shown = result.copy();
             SwarmController.give(p, result);
-            return name;
+            List<ItemStack> slots = new ArrayList<>();
+            slots.add(input);
+            slots.add(new ItemStack(fuel.last));
+            return new Result(1, slots, shown);
+        }
+        return null;
+    }
+
+    private static Item takeFuel(ServerPlayerEntity p) {
+        if (remove(p, Items.COAL, 1)) return Items.COAL;
+        if (remove(p, Items.CHARCOAL, 1)) return Items.CHARCOAL;
+        PlayerInventory inv = p.getInventory();
+        for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
+            ItemStack s = inv.getStack(i);
+            if (s.isIn(ItemTags.PLANKS) || s.isIn(ItemTags.LOGS)) {
+                Item item = s.getItem();
+                s.decrement(1);
+                return item;
+            }
         }
         return null;
     }
 
     // ------------------------------------------------------------------ progression helpers
 
-    private static ItemStack upgrade(ServerPlayerEntity p, Item[] ladder) {
+    private static Result upgrade(ServerPlayerEntity p, Item[] ladder) {
         int have = -1;
         for (int i = 0; i < ladder.length; i++) {
             if (count(p, ladder[i]) > 0) { have = i; break; }
         }
         int limit = have == -1 ? ladder.length : have; // only strictly better items
         for (int i = 0; i < limit; i++) {
-            ItemStack r = craftItem(p, ladder[i]);
+            Result r = craftItem(p, ladder[i]);
             if (r != null) return r;
         }
         return null;
     }
 
-    private static ItemStack armorUpgrade(ServerPlayerEntity p, Item[] options) {
+    private static Result armorUpgrade(ServerPlayerEntity p, Item[] options) {
         for (int i = 0; i < options.length; i++) {
             Item item = options[i];
             if (!(item instanceof ArmorItem armor)) continue;
@@ -128,7 +157,7 @@ public final class AutoCrafter {
             int current = armorRank(p.getEquippedStack(slot).getItem());
             if (armorRank(item) <= current) return null;
             if (count(p, item) > 0) return null; // already crafted, not yet worn
-            ItemStack r = craftItem(p, item);
+            Result r = craftItem(p, item);
             if (r != null) {
                 // put it on right away
                 int idx = findSlot(p, item);
@@ -156,12 +185,12 @@ public final class AutoCrafter {
 
     // ------------------------------------------------------------------ crafting core
 
-    private static ItemStack craftItem(ServerPlayerEntity p, Item item) {
+    private static Result craftItem(ServerPlayerEntity p, Item item) {
         return craft(p, s -> s.isOf(item));
     }
 
     /** Finds a crafting recipe whose result matches and whose ingredients the inventory holds; crafts it once. */
-    private static ItemStack craft(ServerPlayerEntity p, Predicate<ItemStack> wanted) {
+    private static Result craft(ServerPlayerEntity p, Predicate<ItemStack> wanted) {
         var server = p.getServer();
         if (server == null) return null;
         List<RecipeEntry<CraftingRecipe>> recipes = server.getRecipeManager().listAllOfType(RecipeType.CRAFTING);
@@ -171,26 +200,44 @@ public final class AutoCrafter {
             if (result.isEmpty() || !wanted.test(result)) continue;
             List<Ingredient> ings = recipe.getIngredients();
             if (ings.isEmpty()) continue;
-            if (consume(p.getInventory(), ings, false)) {
-                consume(p.getInventory(), ings, true);
+            List<ItemStack> matched = new ArrayList<>();
+            if (consume(p.getInventory(), ings, false, matched)) {
+                consume(p.getInventory(), ings, true, null);
                 ItemStack out = result.copy();
-                ItemStack report = out.copy();
+                ItemStack shown = out.copy();
                 SwarmController.give(p, out);
-                return report;
+                return new Result(0, layout(recipe, matched), shown);
             }
         }
         return null;
     }
 
-    private static boolean consume(PlayerInventory inv, List<Ingredient> ings, boolean apply) {
+    /** Places the matched ingredients on a 3x3 grid the way the recipe shape would. */
+    private static List<ItemStack> layout(CraftingRecipe recipe, List<ItemStack> matched) {
+        List<ItemStack> grid = new ArrayList<>();
+        for (int i = 0; i < 9; i++) grid.add(ItemStack.EMPTY);
+        int width = recipe instanceof ShapedRecipe shaped ? Math.max(1, shaped.getWidth()) : 3;
+        for (int i = 0; i < matched.size(); i++) {
+            int row = i / width, col = i % width;
+            int idx = row * 3 + col;
+            if (row < 3 && col < 3 && idx < 9) grid.set(idx, matched.get(i));
+        }
+        return grid;
+    }
+
+    private static boolean consume(PlayerInventory inv, List<Ingredient> ings, boolean apply, List<ItemStack> matched) {
         int[] used = new int[PlayerInventory.MAIN_SIZE];
         for (Ingredient ing : ings) {
-            if (ing.isEmpty()) continue;
+            if (ing.isEmpty()) {
+                if (matched != null) matched.add(ItemStack.EMPTY);
+                continue;
+            }
             boolean found = false;
             for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
                 ItemStack s = inv.getStack(i);
                 if (!s.isEmpty() && s.getCount() - used[i] > 0 && ing.test(s)) {
                     used[i]++;
+                    if (matched != null) matched.add(s.copyWithCount(1));
                     found = true;
                     break;
                 }
@@ -249,12 +296,4 @@ public final class AutoCrafter {
         return true;
     }
 
-    private static boolean removeTag(ServerPlayerEntity p, TagKey<Item> tag) {
-        PlayerInventory inv = p.getInventory();
-        for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
-            ItemStack s = inv.getStack(i);
-            if (s.isIn(tag)) { s.decrement(1); return true; }
-        }
-        return false;
-    }
 }

@@ -1,1 +1,6 @@
-{ "entity.cursormod.cursor": "커서" }
+{
+  "entity.cursormod.cursor": "커서",
+  "category.cursormod": "커서 모드",
+  "key.cursormod.pickup": "아이템 줍기 켜기/끄기",
+  "key.cursormod.auto": "자동 채집 켜기/끄기"
+}
