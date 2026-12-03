@@ -142,14 +142,13 @@ public class CursorMod implements ModInitializer {
                                             swarm(p).setPickup(p, BoolArgumentType.getBool(ctx, "enabled"));
                                             return 1;
                                         })))
-                        .then(CommandManager.literal("bonus")
-                                .requires(src -> src.hasPermissionLevel(2))
-                                .then(CommandManager.argument("amount", IntegerArgumentType.integer(0, 200))
+                        .then(CommandManager.literal("count")
+                                .then(CommandManager.argument("amount", IntegerArgumentType.integer(1, SwarmController.MAX_CURSORS))
                                         .executes(ctx -> {
                                             ServerPlayerEntity p = ctx.getSource().getPlayerOrThrow();
                                             int n = IntegerArgumentType.getInteger(ctx, "amount");
-                                            swarm(p).bonusCursors = n;
-                                            ctx.getSource().sendFeedback(() -> Text.literal("보너스 커서: " + n), false);
+                                            swarm(p).cursorCount = n;
+                                            ctx.getSource().sendFeedback(() -> Text.literal("커서 개수: " + n), false);
                                             return 1;
                                         })))));
     }

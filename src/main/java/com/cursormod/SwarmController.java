@@ -1,6 +1,5 @@
 package com.cursormod;
 
-import net.minecraft.advancement.AdvancementEntry;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -57,7 +56,9 @@ import java.util.UUID;
  * the cursors across those points, and performs the job effects on a cadence.
  */
 public class SwarmController {
-    public static final int MAX_CURSORS = 120;
+    /** Fixed swarm size, about what the video shows on screen. */
+    public static final int DEFAULT_CURSORS = 24;
+    public static final int MAX_CURSORS = 64;
     private static final String[] TIER_NAMES = {"맨손", "나무", "돌", "철", "다이아몬드", "네더라이트"};
     private static final Formatting[] TIER_COLORS = {
             Formatting.WHITE, Formatting.GOLD, Formatting.GRAY, Formatting.WHITE, Formatting.AQUA, Formatting.DARK_PURPLE};
@@ -69,9 +70,9 @@ public class SwarmController {
     public boolean pickupItems = true;
     public boolean autoCraft = true;
     public boolean autoAttack = true;
-    public int bonusCursors = 0;
+    public int cursorCount = DEFAULT_CURSORS;
 
-    private int desired = 3;
+    private int desired = DEFAULT_CURSORS;
     private int tier = 0;
     private boolean initialized = false;
     private long ticks = 0;
@@ -265,16 +266,9 @@ public class SwarmController {
 
     private void updateStats(ServerPlayerEntity player) {
         int newTier = computeTier(player);
-        int adv = countAdvancements(player);
-        int newDesired = Math.min(MAX_CURSORS, 3 + adv * 2 + bonusCursors);
+        int newDesired = MathHelper.clamp(cursorCount, 1, MAX_CURSORS);
 
         if (initialized) {
-            if (newDesired > desired) {
-                player.sendMessage(Text.literal("🖱 커서 +" + (newDesired - desired) + "  (총 " + newDesired + "개)")
-                        .formatted(Formatting.YELLOW), true);
-                player.getServerWorld().playSound(null, player.getBlockPos(),
-                        SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, SoundCategory.PLAYERS, 0.6f, 1.4f);
-            }
             if (newTier > tier) {
                 player.sendMessage(Text.literal("커서가 [" + TIER_NAMES[newTier] + "] 등급으로 진화했어요!")
                         .formatted(TIER_COLORS[newTier]), false);
@@ -303,17 +297,6 @@ public class SwarmController {
         if (item == Items.STONE_PICKAXE) return 2;
         if (item == Items.WOODEN_PICKAXE || item == Items.GOLDEN_PICKAXE) return 1;
         return 0;
-    }
-
-    private static int countAdvancements(ServerPlayerEntity player) {
-        var server = player.getServer();
-        if (server == null) return 0;
-        int done = 0;
-        for (AdvancementEntry entry : server.getAdvancementLoader().getAdvancements()) {
-            if (entry.value().display().isEmpty()) continue; // skip recipe unlocks
-            if (player.getAdvancementTracker().getProgress(entry).isDone()) done++;
-        }
-        return done;
     }
 
     private void syncCursors(ServerPlayerEntity player, ServerWorld world) {

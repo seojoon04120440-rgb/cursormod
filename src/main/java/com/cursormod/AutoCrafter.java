@@ -102,7 +102,6 @@ public final class AutoCrafter {
 
         if (count(p, Items.CLOCK) == 0 && (r = craftItem(p, Items.CLOCK)) != null) return r;
         if (count(p, Items.NETHERITE_SCRAP) >= 4 && (r = craftItem(p, Items.NETHERITE_INGOT)) != null) return r;
-        if ((r = netheriteUpgrade(p)) != null) return r;
         if (count(p, Items.GLASS_BOTTLE) < 3 && count(p, Items.NETHER_WART) > 0
                 && (r = craftItem(p, Items.GLASS_BOTTLE)) != null) return r;
         if (count(p, Items.BLAZE_POWDER) < 2 && (r = craftItem(p, Items.BLAZE_POWDER)) != null) return r;
@@ -154,58 +153,6 @@ public final class AutoCrafter {
             }
         }
         return null;
-    }
-
-    private static final Item[][] NETHERITE_UPGRADES = {
-            {Items.DIAMOND_PICKAXE, Items.NETHERITE_PICKAXE},
-            {Items.DIAMOND_SWORD, Items.NETHERITE_SWORD},
-            {Items.DIAMOND_CHESTPLATE, Items.NETHERITE_CHESTPLATE},
-            {Items.DIAMOND_AXE, Items.NETHERITE_AXE},
-            {Items.DIAMOND_LEGGINGS, Items.NETHERITE_LEGGINGS},
-            {Items.DIAMOND_HELMET, Items.NETHERITE_HELMET},
-            {Items.DIAMOND_BOOTS, Items.NETHERITE_BOOTS}};
-
-    /** Smithing table step: template + diamond gear + netherite ingot -> netherite gear (enchantments kept). */
-    private static Result netheriteUpgrade(ServerPlayerEntity p) {
-        if (count(p, Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE) == 0 || count(p, Items.NETHERITE_INGOT) == 0) return null;
-        PlayerInventory inv = p.getInventory();
-        for (Item[] pair : NETHERITE_UPGRADES) {
-            // worn armor first, then the inventory
-            for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
-                ItemStack worn = p.getEquippedStack(slot);
-                if (worn.isOf(pair[0])) {
-                    ItemStack before = worn.copy();
-                    ItemStack upgraded = worn.copyComponentsToNewStack(pair[1], 1);
-                    payForUpgrade(p);
-                    p.equipStack(slot, upgraded);
-                    return smithingResult(before, upgraded);
-                }
-            }
-            for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
-                ItemStack s = inv.getStack(i);
-                if (s.isOf(pair[0])) {
-                    ItemStack before = s.copy();
-                    ItemStack upgraded = s.copyComponentsToNewStack(pair[1], 1);
-                    payForUpgrade(p);
-                    inv.setStack(i, upgraded);
-                    return smithingResult(before, upgraded);
-                }
-            }
-        }
-        return null;
-    }
-
-    private static void payForUpgrade(ServerPlayerEntity p) {
-        remove(p, Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE, 1);
-        remove(p, Items.NETHERITE_INGOT, 1);
-    }
-
-    private static Result smithingResult(ItemStack before, ItemStack after) {
-        List<ItemStack> row = new ArrayList<>();
-        row.add(new ItemStack(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE));
-        row.add(before);
-        row.add(new ItemStack(Items.NETHERITE_INGOT));
-        return new Result(SMITHING, row, after.copy());
     }
 
     // ------------------------------------------------------------------ enchanting table

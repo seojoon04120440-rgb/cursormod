@@ -372,7 +372,7 @@ public final class CraftHud {
         for (float[] o : offsets) {
             float[] pos = along(path, Math.max(0, t - o[0]));
             int px = Math.round(pos[0] + o[1]), py = Math.round(pos[1] + o[2]);
-            ctx.drawTexture(tex, px, py, 12, 12, 0f, 0f, 16, 16, 16, 16);
+            ctx.drawTexture(tex, px, py, 14, 14, 0f, 0f, 16, 16, 16, 16);
         }
         ctx.getMatrices().pop();
     }

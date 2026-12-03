@@ -23,8 +23,8 @@ public final class DockHud {
     private DockHud() { }
 
     /** Kept small, see-through and at the screen edges so they don't get in the way. */
-    private static final int SIZE = 8;
-    private static final float ALPHA = 0.55f;
+    private static final int SIZE = 16;
+    private static final float ALPHA = 0.7f;
     private static final int MAX_DRAWN = 40;
 
     /** entity id -> {x, y, age-in-frames} */
