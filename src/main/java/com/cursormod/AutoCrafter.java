@@ -1,6 +1,18 @@
 package com.cursormod;
 
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.PotionContentsComponent;
+import net.minecraft.enchantment.Enchantment;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.enchantment.EnchantmentLevelEntry;
 import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.potion.Potion;
+import net.minecraft.potion.Potions;
+import net.minecraft.registry.Registry;
+import net.minecraft.registry.RegistryKeys;
+import net.minecraft.registry.entry.RegistryEntry;
+import net.minecraft.registry.entry.RegistryEntryList;
+import net.minecraft.registry.tag.EnchantmentTags;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ArmorItem;
 import net.minecraft.item.Item;
@@ -19,6 +31,7 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Predicate;
 
 /**
@@ -28,6 +41,10 @@ import java.util.function.Predicate;
  */
 public final class AutoCrafter {
     private AutoCrafter() { }
+
+    // popup kinds (must match CraftHud)
+    public static final int CRAFTING = 0, FURNACE = 1, BLAST_FURNACE = 2, SMOKER = 3,
+            SMITHING = 4, ENCHANTING = 5, ANVIL = 6, BREWING = 7;
 
     /** What was made, plus the 9-slot grid (crafting) or [input, fuel] (furnace) to show in the popup. */
     public record Result(int kind, List<ItemStack> slots, ItemStack result) { }
@@ -86,6 +103,8 @@ public final class AutoCrafter {
         if (count(p, Items.CLOCK) == 0 && (r = craftItem(p, Items.CLOCK)) != null) return r;
         if (count(p, Items.NETHERITE_SCRAP) >= 4 && (r = craftItem(p, Items.NETHERITE_INGOT)) != null) return r;
         if ((r = netheriteUpgrade(p)) != null) return r;
+        if (count(p, Items.GLASS_BOTTLE) < 3 && count(p, Items.NETHER_WART) > 0
+                && (r = craftItem(p, Items.GLASS_BOTTLE)) != null) return r;
         if (count(p, Items.BLAZE_POWDER) < 2 && (r = craftItem(p, Items.BLAZE_POWDER)) != null) return r;
         if (count(p, Items.ENDER_EYE) < 12 && (r = craftItem(p, Items.ENDER_EYE)) != null) return r;
         return null;
@@ -116,7 +135,8 @@ public final class AutoCrafter {
             List<ItemStack> slots = new ArrayList<>();
             slots.add(input);
             slots.add(new ItemStack(fuel.last));
-            return new Result(1, slots, shown);
+            int kind = out.getComponents().contains(DataComponentTypes.FOOD) ? SMOKER : BLAST_FURNACE;
+            return new Result(kind, slots, shown);
         }
         return null;
     }
@@ -181,12 +201,146 @@ public final class AutoCrafter {
     }
 
     private static Result smithingResult(ItemStack before, ItemStack after) {
-        List<ItemStack> grid = new ArrayList<>();
-        for (int i = 0; i < 9; i++) grid.add(ItemStack.EMPTY);
-        grid.set(3, new ItemStack(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE));
-        grid.set(4, before);
-        grid.set(5, new ItemStack(Items.NETHERITE_INGOT));
-        return new Result(0, grid, after.copy());
+        List<ItemStack> row = new ArrayList<>();
+        row.add(new ItemStack(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE));
+        row.add(before);
+        row.add(new ItemStack(Items.NETHERITE_INGOT));
+        return new Result(SMITHING, row, after.copy());
+    }
+
+    // ------------------------------------------------------------------ enchanting table
+
+    /** Enchants the best unenchanted gear with XP levels + lapis (needs 15+ levels). */
+    public static Result enchant(ServerPlayerEntity p) {
+        int levels = p.experienceLevel;
+        int lapis = count(p, Items.LAPIS_LAZULI);
+        if (levels < 15 || lapis < 2) return null;
+        int cost = levels >= 30 && lapis >= 3 ? 3 : 2;
+        int power = cost == 3 ? 30 : Math.min(levels, 20);
+
+        ItemStack target = findGear(p, s -> s.isEnchantable() && !s.hasEnchantments() && gearRank(s.getItem()) >= 3);
+        if (target == null) return null;
+
+        Registry<Enchantment> registry = p.getRegistryManager().get(RegistryKeys.ENCHANTMENT);
+        Optional<RegistryEntryList.Named<Enchantment>> pool = registry.getEntryList(EnchantmentTags.IN_ENCHANTING_TABLE);
+        if (pool.isEmpty()) return null;
+        List<EnchantmentLevelEntry> picks = EnchantmentHelper.generateEnchantments(p.getRandom(), target, power, pool.get().stream());
+        if (picks.isEmpty()) return null;
+
+        ItemStack before = target.copy();
+        for (EnchantmentLevelEntry e : picks) target.addEnchantment(e.enchantment, e.level);
+        p.addExperienceLevels(-cost);
+        remove(p, Items.LAPIS_LAZULI, cost);
+        List<ItemStack> row = new ArrayList<>();
+        row.add(before);
+        row.add(new ItemStack(Items.LAPIS_LAZULI, cost));
+        return new Result(ENCHANTING, row, target.copy());
+    }
+
+    // ------------------------------------------------------------------ anvil
+
+    /** Repairs worn gear (over 25% damaged) with its own material, 1 level per repair. */
+    public static Result repair(ServerPlayerEntity p) {
+        if (p.experienceLevel < 1) return null;
+        PlayerInventory inv = p.getInventory();
+        ItemStack target = findGear(p, s -> s.isDamageable() && s.getDamage() > s.getMaxDamage() / 4);
+        if (target == null) return null;
+        for (int j = 0; j < PlayerInventory.MAIN_SIZE; j++) {
+            ItemStack m = inv.getStack(j);
+            if (m.isEmpty() || m == target || !target.getItem().canRepair(target, m)) continue;
+            int per = Math.max(1, target.getMaxDamage() / 4);
+            int units = Math.min(Math.min(m.getCount(), 4), (target.getDamage() + per - 1) / per);
+            ItemStack before = target.copy();
+            ItemStack used = m.copyWithCount(units);
+            target.setDamage(Math.max(0, target.getDamage() - units * per));
+            m.decrement(units);
+            p.addExperienceLevels(-1);
+            List<ItemStack> row = new ArrayList<>();
+            row.add(before);
+            row.add(used);
+            return new Result(ANVIL, row, target.copy());
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ brewing stand
+
+    private static final Map<Item, RegistryEntry<Potion>> BREWS = Map.of(
+            Items.MAGMA_CREAM, Potions.FIRE_RESISTANCE,
+            Items.GLISTERING_MELON_SLICE, Potions.HEALING,
+            Items.GHAST_TEAR, Potions.REGENERATION,
+            Items.GOLDEN_CARROT, Potions.NIGHT_VISION,
+            Items.SUGAR, Potions.SWIFTNESS,
+            Items.RABBIT_FOOT, Potions.LEAPING,
+            Items.PUFFERFISH, Potions.WATER_BREATHING);
+
+    /** Water bottles + nether wart + ingredient (+ blaze powder fuel) -> up to 3 potions. Water comes from a water bucket. */
+    public static Result brew(ServerPlayerEntity p) {
+        if (count(p, Items.WATER_BUCKET) == 0 || count(p, Items.NETHER_WART) == 0
+                || count(p, Items.GLASS_BOTTLE) == 0 || count(p, Items.BLAZE_POWDER) == 0) return null;
+        for (Map.Entry<Item, RegistryEntry<Potion>> brew : BREWS.entrySet()) {
+            if (count(p, brew.getKey()) == 0 || countPotion(p, brew.getValue()) >= 3) continue;
+            int n = Math.min(3, count(p, Items.GLASS_BOTTLE));
+            remove(p, Items.GLASS_BOTTLE, n);
+            remove(p, Items.NETHER_WART, 1);
+            remove(p, brew.getKey(), 1);
+            remove(p, Items.BLAZE_POWDER, 1);
+            List<ItemStack> slots = new ArrayList<>();
+            slots.add(new ItemStack(brew.getKey()));
+            slots.add(new ItemStack(Items.BLAZE_POWDER));
+            for (int i = 0; i < n; i++) slots.add(PotionContentsComponent.createStack(Items.POTION, Potions.WATER));
+            ItemStack result = PotionContentsComponent.createStack(Items.POTION, brew.getValue());
+            result.setCount(n);
+            ItemStack shown = result.copy();
+            for (int i = 0; i < n; i++) SwarmController.give(p, result.copyWithCount(1));
+            return new Result(BREWING, slots, shown);
+        }
+        return null;
+    }
+
+    private static int countPotion(ServerPlayerEntity p, RegistryEntry<Potion> potion) {
+        PlayerInventory inv = p.getInventory();
+        int n = 0;
+        for (int i = 0; i < inv.size(); i++) {
+            ItemStack s = inv.getStack(i);
+            PotionContentsComponent c = s.get(DataComponentTypes.POTION_CONTENTS);
+            if (c != null && c.matches(potion)) n += s.getCount();
+        }
+        return n;
+    }
+
+    // ------------------------------------------------------------------ gear helpers
+
+    /** Worn armor first, then held/inventory items, best material first. */
+    private static ItemStack findGear(ServerPlayerEntity p, Predicate<ItemStack> ok) {
+        ItemStack best = null;
+        int bestRank = -1;
+        for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.CHEST, EquipmentSlot.HEAD, EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
+            ItemStack s = p.getEquippedStack(slot);
+            if (!s.isEmpty() && ok.test(s) && gearRank(s.getItem()) > bestRank) {
+                best = s;
+                bestRank = gearRank(s.getItem());
+            }
+        }
+        PlayerInventory inv = p.getInventory();
+        for (int i = 0; i < PlayerInventory.MAIN_SIZE; i++) {
+            ItemStack s = inv.getStack(i);
+            if (!s.isEmpty() && ok.test(s) && gearRank(s.getItem()) > bestRank) {
+                best = s;
+                bestRank = gearRank(s.getItem());
+            }
+        }
+        return best;
+    }
+
+    private static int gearRank(Item item) {
+        String id = Registries.ITEM.getId(item).getPath();
+        if (id.startsWith("netherite_")) return 5;
+        if (id.startsWith("diamond_")) return 4;
+        if (id.startsWith("iron_") || id.equals("bow") || id.equals("crossbow") || id.equals("trident") || id.equals("mace")) return 3;
+        if (id.startsWith("stone_") || id.startsWith("chainmail_") || id.startsWith("golden_")) return 2;
+        if (id.startsWith("wooden_") || id.startsWith("leather_")) return 1;
+        return 0;
     }
 
     // ------------------------------------------------------------------ progression helpers

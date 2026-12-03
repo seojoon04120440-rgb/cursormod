@@ -581,8 +581,12 @@ public class SwarmController {
         if (craftAnim > 0) craftAnim--;
         if (!autoCraft || ticks % 30 != 5 || craftAnim > 0) return;
 
+        // crafting table -> furnaces -> anvil -> enchanting table -> brewing stand
         AutoCrafter.Result made = AutoCrafter.craftNext(player);
         if (made == null) made = AutoCrafter.smelt(player, fuel);
+        if (made == null) made = AutoCrafter.repair(player);
+        if (made == null) made = AutoCrafter.enchant(player);
+        if (made == null) made = AutoCrafter.brew(player);
         if (made == null) return;
 
         craftAnim = 26;

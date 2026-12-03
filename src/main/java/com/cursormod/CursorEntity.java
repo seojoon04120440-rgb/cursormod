@@ -76,17 +76,25 @@ public class CursorEntity extends Entity {
     public float jy() { return unit(getUuid().getMostSignificantBits(), 16) * 2f - 1f; }
     public float jz() { return unit(getUuid().getMostSignificantBits(), 32) * 2f - 1f; }
 
-    /** Where this cursor rests on the screen, in normalized screen coords (-1..1, +y = up). Keeps the crosshair clear. */
-    public float slotX() {
-        double th = unit(getUuid().getLeastSignificantBits(), 0) * Math.PI * 2;
-        double r = 0.42 + 0.45 * unit(getUuid().getLeastSignificantBits(), 16);
-        return (float) (Math.cos(th) * r);
-    }
+    /**
+     * Where this cursor rests on the screen, in normalized screen coords (-1..1, +y = up).
+     * Only the outer band of the screen is used, away from the crosshair and the hotbar.
+     */
+    public float slotX() { return slot()[0]; }
 
-    public float slotY() {
-        double th = unit(getUuid().getLeastSignificantBits(), 0) * Math.PI * 2;
-        double r = 0.42 + 0.45 * unit(getUuid().getLeastSignificantBits(), 16);
-        return (float) (Math.sin(th) * r * 0.8);
+    public float slotY() { return slot()[1]; }
+
+    private float[] slot() {
+        long bits = getUuid().getLeastSignificantBits();
+        double th = unit(bits, 0) * Math.PI * 2;
+        double r = 0.78 + 0.17 * unit(bits, 16);
+        float x = (float) (Math.cos(th) * r);
+        float y = (float) (Math.sin(th) * r * 0.82);
+        if (y < -0.45f && Math.abs(x) < 0.55f) {
+            // that's where the hotbar is: slide out to the side
+            x = Math.copySign(0.55f + 0.35f * unit(bits, 32), x == 0 ? 1 : x);
+        }
+        return new float[]{x, y};
     }
 
     public void setTarget(Vec3d target) { this.target = target; }
