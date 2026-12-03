@@ -5,9 +5,12 @@ import net.minecraft.entity.EntityType;
 import net.minecraft.entity.data.DataTracker;
 import net.minecraft.entity.data.TrackedData;
 import net.minecraft.entity.data.TrackedDataHandlerRegistry;
+import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
+
+import java.util.ArrayDeque;
 
 /**
  * A floating mouse cursor. It has no AI of its own: the owner's {@link SwarmController}
@@ -21,8 +24,19 @@ public class CursorEntity extends Entity {
     /** Docked = resting "on the screen": drawn as a HUD sprite by the owner, invisible in the world. */
     private static final TrackedData<Boolean> DOCKED =
             DataTracker.registerData(CursorEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
+    /** What the cursor is doing; decides its colour (same scheme as the video). */
+    private static final TrackedData<Integer> ROLE =
+            DataTracker.registerData(CursorEntity.class, TrackedDataHandlerRegistry.INTEGER);
+    /** Block / item being carried (shown at the tip). */
+    private static final TrackedData<ItemStack> HELD =
+            DataTracker.registerData(CursorEntity.class, TrackedDataHandlerRegistry.ITEM_STACK);
     private static final TrackedData<Integer> OWNER_ID =
             DataTracker.registerData(CursorEntity.class, TrackedDataHandlerRegistry.INTEGER);
+
+    public static final int IDLE = 0, MINE = 1, CARRY = 2, CRAFT = 3, ATTACK = 4;
+
+    /** Client only: recent positions for the motion trail, newest first. */
+    public final ArrayDeque<Vec3d> trail = new ArrayDeque<>();
 
     private Vec3d target;
     private int lastTouched;
@@ -40,6 +54,8 @@ public class CursorEntity extends Entity {
         builder.add(CLICKING, false);
         builder.add(DOCKED, false);
         builder.add(OWNER_ID, -1);
+        builder.add(ROLE, IDLE);
+        builder.add(HELD, ItemStack.EMPTY);
     }
 
     public int getTier() { return this.dataTracker.get(TIER); }
@@ -58,6 +74,20 @@ public class CursorEntity extends Entity {
 
     public void setDocked(boolean docked) {
         if (isDocked() != docked) this.dataTracker.set(DOCKED, docked);
+    }
+
+    public int getRole() { return this.dataTracker.get(ROLE); }
+
+    public void setRole(int role) {
+        if (getRole() != role) this.dataTracker.set(ROLE, role);
+    }
+
+    public ItemStack getHeld() { return this.dataTracker.get(HELD); }
+
+    public void setHeld(ItemStack stack) {
+        ItemStack cur = getHeld();
+        if (cur.isEmpty() && stack.isEmpty()) return;
+        if (!ItemStack.areItemsAndComponentsEqual(cur, stack)) this.dataTracker.set(HELD, stack.copyWithCount(1));
     }
 
     public int getOwnerId() { return this.dataTracker.get(OWNER_ID); }
@@ -107,7 +137,18 @@ public class CursorEntity extends Entity {
     @Override
     public void tick() {
         super.tick();
-        if (this.getWorld().isClient) return;
+        if (this.getWorld().isClient) {
+            // remember where we've been for the faint trail; it shrinks away when we stop
+            if (isDocked()) {
+                trail.clear();
+            } else {
+                Vec3d p = this.getPos();
+                if (trail.isEmpty() || trail.peekFirst().squaredDistanceTo(p) > 0.0025) trail.addFirst(p);
+                else if (!trail.isEmpty()) trail.removeLast();
+                while (trail.size() > 10) trail.removeLast();
+            }
+            return;
+        }
         if (this.age - this.lastTouched > 40) {
             this.discard();
             return;

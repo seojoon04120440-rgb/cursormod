@@ -82,8 +82,8 @@ public final class DockHud {
             int size = Math.max(2, Math.round(SIZE * (0.4f + 0.6f * (p[2] / 12f)))); // pop in when it lands
             // a bit more visible while helping with a popup, faint while just resting
             RenderSystem.setShaderColor(1f, 1f, 1f, popup != null ? 0.9f : ALPHA);
-            Identifier tex = Identifier.of(CursorMod.MOD_ID,
-                    "textures/entity/cursor_" + Math.max(0, Math.min(5, c.getTier())) + ".png");
+            // yellow while resting, purple while helping in a crafting window
+            Identifier tex = CursorEntityRenderer.textureFor(popup != null ? CursorEntity.CRAFT : CursorEntity.IDLE);
             ctx.drawTexture(tex, Math.round(p[0]), Math.round(p[1]), size, size, 0f, 0f, 16, 16, 16, 16);
         }
         RenderSystem.setShaderColor(1f, 1f, 1f, 1f);

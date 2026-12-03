@@ -359,8 +359,8 @@ public final class CraftHud {
     // ------------------------------------------------------------------ drawing helpers
 
     private static Identifier cursorTexture(int tier) {
-        int t = Math.max(0, Math.min(5, tier));
-        return Identifier.of(CursorMod.MOD_ID, "textures/entity/cursor_" + t + ".png");
+        // purple = cursors working inside a GUI, as in the video
+        return CursorEntityRenderer.textureFor(com.cursormod.CursorEntity.CRAFT);
     }
 
     /** The lead cursor plus two followers, so it looks like a small crowd is working. */

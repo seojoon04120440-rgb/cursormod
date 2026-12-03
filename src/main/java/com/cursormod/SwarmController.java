@@ -133,7 +133,7 @@ public class SwarmController {
         syncCursors(player, world);
         if (cursors.isEmpty()) return;
 
-        List<Vec3d> work = new ArrayList<>();
+        Work work = new Work();
 
         boolean rescuing = tickRescue(player, world, work);
         if (rescuing) {
@@ -154,7 +154,7 @@ public class SwarmController {
         assign(player, work);
     }
 
-    private void assign(ServerPlayerEntity player, List<Vec3d> work) {
+    private void assign(ServerPlayerEntity player, Work work) {
         int n = cursors.size();
         // small jobs only need part of the crowd; the rest stay on the screen
         int workers = work.isEmpty() ? 0
@@ -169,6 +169,8 @@ public class SwarmController {
             if (i >= workers) {
                 // go home to the screen: fly back toward the camera, then become a HUD sprite
                 c.setClicking(false);
+                c.setRole(CursorEntity.IDLE);
+                c.setHeld(ItemStack.EMPTY);
                 if (c.isDocked()) {
                     c.setPosition(dock);
                 } else {
@@ -184,7 +186,10 @@ public class SwarmController {
                     c.setPosition(dock);
                     c.setDocked(false);
                 }
-                Vec3d p = work.get(i % work.size());
+                int w = i % work.size();
+                Vec3d p = work.get(w);
+                c.setRole(work.roles.get(w));
+                c.setHeld(work.held.get(w));
                 double spread = timeDragTicks > 0 ? 1.6 : (rescueTicks > 0 || catching) ? 0.45 : 0.55;
                 Vec3d t = p.add(c.jx() * spread, c.jy() * spread * 0.6, c.jz() * spread);
                 c.setTarget(t);
@@ -363,6 +368,7 @@ public class SwarmController {
 
         for (Entity t : targets) {
             Vec3d p = aimPoint(t);
+            tag(work, CursorEntity.ATTACK, ItemStack.EMPTY);
             work.add(p);
             if (ticks % 10 != 0) continue;
 
@@ -471,6 +477,7 @@ public class SwarmController {
 
     private void tickMining(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
         // cursors gather on the next few blocks of the queue
+        tag(work, CursorEntity.MINE, ItemStack.EMPTY);
         int shown = 0;
         for (BlockPos p : mineQueue) {
             work.add(Vec3d.ofCenter(p));
@@ -589,6 +596,7 @@ public class SwarmController {
     private void tickLava(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
         if (lavaAnim > 0 && lavaSpot != null) {
             lavaAnim--;
+            tag(work, CursorEntity.CARRY, new ItemStack(Items.WATER_BUCKET));
             work.add(Vec3d.ofCenter(lavaSpot).add(0, 0.6, 0));
         }
         if (ticks % 10 != 3) return;
@@ -626,6 +634,7 @@ public class SwarmController {
         for (int i = 0; i < Math.min(3, items.size()); i++) {
             ItemEntity item = items.get(i);
             Vec3d at = item.getPos().add(0, 0.25, 0);
+            tag(work, CursorEntity.CARRY, item.getStack());
             work.add(at);
             // once a cursor has "grabbed" the item, it is carried toward the player
             boolean grabbed = false;
@@ -667,6 +676,7 @@ public class SwarmController {
         long now = world.getTimeOfDay();
         boolean grabbingSun = Math.floorMod(now, 24000L) < 12500;
         Vec3d dir = grabbingSun ? sun : sun.multiply(-1);
+        tag(work, CursorEntity.CARRY, ItemStack.EMPTY);
         work.add(player.getEyePos().add(dir.multiply(22)));
 
         if (timeDragTicks <= 55) { // first ~0.75s the cursors fly up, then they pull
@@ -726,7 +736,14 @@ public class SwarmController {
     private void tickBuild(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
         int shown = 0;
         for (BuildStep s : buildQueue) {
-            if (s.source() != null) work.add(Vec3d.ofCenter(s.source()).add(0, 0.6, 0));
+            if (s.source() != null) {
+                // half the crew pours water on the lava, the other half carries the obsidian over
+                tag(work, CursorEntity.CARRY, new ItemStack(Items.WATER_BUCKET));
+                work.add(Vec3d.ofCenter(s.source()).add(0, 0.6, 0));
+            }
+            if (s.state().isAir()) tag(work, CursorEntity.MINE, ItemStack.EMPTY);
+            else if (s.state().isOf(Blocks.FIRE)) tag(work, CursorEntity.CARRY, new ItemStack(Items.FLINT_AND_STEEL));
+            else tag(work, CursorEntity.CARRY, new ItemStack(s.state().getBlock().asItem()));
             work.add(Vec3d.ofCenter(s.pos()));
             if (++shown >= 2) break;
         }
@@ -943,6 +960,7 @@ public class SwarmController {
 
     /** Work points around the player's body: arms, shoulders and above the head. */
     private static void holdPoints(ServerPlayerEntity player, Vec3d at, List<Vec3d> work) {
+        tag(work, CursorEntity.CARRY, ItemStack.EMPTY);
         double h = player.getHeight();
         work.add(at.add(0.45, h * 0.6, 0));
         work.add(at.add(-0.45, h * 0.6, 0));
@@ -986,6 +1004,30 @@ public class SwarmController {
             }
         }
         return best;
+    }
+
+    // ------------------------------------------------------------------ work points
+
+    /** Work points plus, for each, the role (colour) and the item the cursors there hold. */
+    static final class Work extends ArrayList<Vec3d> {
+        final List<Integer> roles = new ArrayList<>();
+        final List<ItemStack> held = new ArrayList<>();
+        int role = CursorEntity.IDLE;
+        ItemStack item = ItemStack.EMPTY;
+
+        @Override
+        public boolean add(Vec3d v) {
+            roles.add(role);
+            held.add(item);
+            return super.add(v);
+        }
+    }
+
+    private static void tag(List<Vec3d> work, int role, ItemStack item) {
+        if (work instanceof Work w) {
+            w.role = role;
+            w.item = item;
+        }
     }
 
     // ------------------------------------------------------------------ helpers
