@@ -35,6 +35,7 @@ public class CursorEntityRenderer extends EntityRenderer<CursorEntity> {
     @Override
     public void render(CursorEntity entity, float yaw, float tickDelta, MatrixStack matrices,
                        VertexConsumerProvider vertexConsumers, int light) {
+        if (entity.isDocked()) return; // resting on the owner's screen (drawn by DockHud)
         matrices.push();
         matrices.multiply(this.dispatcher.getRotation());
         // each cursor leans a little differently, like the messy crowd in the video

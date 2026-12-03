@@ -18,26 +18,28 @@ public class CursorEntity extends Entity {
             DataTracker.registerData(CursorEntity.class, TrackedDataHandlerRegistry.INTEGER);
     private static final TrackedData<Boolean> CLICKING =
             DataTracker.registerData(CursorEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
+    /** Docked = resting "on the screen": drawn as a HUD sprite by the owner, invisible in the world. */
+    private static final TrackedData<Boolean> DOCKED =
+            DataTracker.registerData(CursorEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
+    private static final TrackedData<Integer> OWNER_ID =
+            DataTracker.registerData(CursorEntity.class, TrackedDataHandlerRegistry.INTEGER);
 
     private Vec3d target;
     private int lastTouched;
-    /** Stable per-cursor offset so a crowd doesn't stack on a single pixel. */
-    public final float jx, jy, jz;
 
     public CursorEntity(EntityType<? extends CursorEntity> type, World world) {
         super(type, world);
         this.noClip = true;
         this.setNoGravity(true);
         this.setInvulnerable(true);
-        this.jx = this.random.nextFloat() * 2f - 1f;
-        this.jy = this.random.nextFloat() * 2f - 1f;
-        this.jz = this.random.nextFloat() * 2f - 1f;
     }
 
     @Override
     protected void initDataTracker(DataTracker.Builder builder) {
         builder.add(TIER, 0);
         builder.add(CLICKING, false);
+        builder.add(DOCKED, false);
+        builder.add(OWNER_ID, -1);
     }
 
     public int getTier() { return this.dataTracker.get(TIER); }
@@ -50,6 +52,41 @@ public class CursorEntity extends Entity {
 
     public void setClicking(boolean clicking) {
         if (isClicking() != clicking) this.dataTracker.set(CLICKING, clicking);
+    }
+
+    public boolean isDocked() { return this.dataTracker.get(DOCKED); }
+
+    public void setDocked(boolean docked) {
+        if (isDocked() != docked) this.dataTracker.set(DOCKED, docked);
+    }
+
+    public int getOwnerId() { return this.dataTracker.get(OWNER_ID); }
+
+    public void setOwnerId(int id) {
+        if (getOwnerId() != id) this.dataTracker.set(OWNER_ID, id);
+    }
+
+    // Stable per-cursor numbers derived from the UUID, so the server and the client agree on them.
+    private static float unit(long bits, int shift) {
+        return ((bits >>> shift) & 0xFFFF) / 65535f;
+    }
+
+    /** Spread offsets in -1..1 so a crowd doesn't stack on a single pixel. */
+    public float jx() { return unit(getUuid().getMostSignificantBits(), 0) * 2f - 1f; }
+    public float jy() { return unit(getUuid().getMostSignificantBits(), 16) * 2f - 1f; }
+    public float jz() { return unit(getUuid().getMostSignificantBits(), 32) * 2f - 1f; }
+
+    /** Where this cursor rests on the screen, in normalized screen coords (-1..1, +y = up). Keeps the crosshair clear. */
+    public float slotX() {
+        double th = unit(getUuid().getLeastSignificantBits(), 0) * Math.PI * 2;
+        double r = 0.42 + 0.45 * unit(getUuid().getLeastSignificantBits(), 16);
+        return (float) (Math.cos(th) * r);
+    }
+
+    public float slotY() {
+        double th = unit(getUuid().getLeastSignificantBits(), 0) * Math.PI * 2;
+        double r = 0.42 + 0.45 * unit(getUuid().getLeastSignificantBits(), 16);
+        return (float) (Math.sin(th) * r * 0.8);
     }
 
     public void setTarget(Vec3d target) { this.target = target; }
@@ -67,7 +104,7 @@ public class CursorEntity extends Entity {
             this.discard();
             return;
         }
-        if (target != null) {
+        if (target != null && !isDocked()) {
             Vec3d pos = this.getPos();
             Vec3d d = target.subtract(pos);
             double len = d.length();

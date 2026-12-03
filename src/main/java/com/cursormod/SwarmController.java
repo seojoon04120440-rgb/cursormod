@@ -6,6 +6,8 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.boss.dragon.EnderDragonEntity;
 import net.minecraft.entity.damage.DamageSource;
@@ -66,6 +68,7 @@ public class SwarmController {
     public boolean autoGather = true;
     public boolean pickupItems = true;
     public boolean autoCraft = true;
+    public boolean autoAttack = true;
     public int bonusCursors = 0;
 
     private int desired = 3;
@@ -78,8 +81,6 @@ public class SwarmController {
     private BlockPos breakingPos = null;
     private float breakProgress = 0;
     private int breakerId = 0;
-    /** How far in front of the eyes the "screen plane" sits (shrinks when a wall is close). */
-    private double viewDist = 3.5;
     private final ArrayDeque<BuildStep> buildQueue = new ArrayDeque<>();
     private int timeDragTicks = 0;
     private long timeDragTarget = 0;
@@ -90,7 +91,26 @@ public class SwarmController {
     /** cos of the half-angle of the "on screen" cone (about 40 degrees). */
     private static final double VIEW_COS = 0.76;
 
-    private record BuildStep(BlockPos pos, BlockState state) { }
+    /** source != null: a lava block the cursors "cast" into obsidian for this frame block. */
+    private record BuildStep(BlockPos pos, BlockState state, BlockPos source) {
+        BuildStep(BlockPos pos, BlockState state) { this(pos, state, null); }
+    }
+
+    // rescue
+    private Vec3d lastSafe = null;
+    private int rescueTicks = 0;
+    private Vec3d rescueFrom, rescueTo;
+    private String rescueMsg = null;
+    private boolean catching = false;
+    private boolean drowningHelp = false;
+    private int burnTicks = 0;
+    private boolean autoPortalDone = false;
+    private static final int RESCUE_DURATION = 16;
+
+    // the "screen": docked cursors rest on a plane 1 block in front of the eyes (70° FOV, 16:9)
+    private static final double DOCK_DIST = 1.0;
+    private static final double TAN_V = Math.tan(Math.toRadians(35));
+    private static final double TAN_H = TAN_V * 16.0 / 9.0;
 
     public SwarmController(UUID owner) {
         this.owner = owner;
@@ -99,6 +119,7 @@ public class SwarmController {
             this.autoGather = saved[0];
             this.pickupItems = saved[1];
             this.autoCraft = saved[2];
+            this.autoAttack = saved[3];
         }
     }
 
@@ -112,9 +133,11 @@ public class SwarmController {
         if (cursors.isEmpty()) return;
 
         List<Vec3d> work = new ArrayList<>();
-        viewDist = computeViewDist(player, world);
 
-        if (timeDragTicks > 0) {
+        boolean rescuing = tickRescue(player, world, work);
+        if (rescuing) {
+            // everyone holds on to the player
+        } else if (timeDragTicks > 0) {
             tickTimeDrag(player, world, work);
         } else {
             if (!buildQueue.isEmpty()) tickBuild(player, world, work);
@@ -124,6 +147,7 @@ public class SwarmController {
             tickLava(player, world, work);
             tickItems(player, world, work);
             if (autoGather && mineQueue.isEmpty() && ticks % 30 == 0) autoScan(player, world);
+            if (autoCraft && ticks % 40 == 17) tryAutoPortal(player, world);
         }
 
         assign(player, work);
@@ -131,23 +155,37 @@ public class SwarmController {
 
     private void assign(ServerPlayerEntity player, List<Vec3d> work) {
         int n = cursors.size();
+        // small jobs only need part of the crowd; the rest stay on the screen
+        int workers = work.isEmpty() ? 0
+                : (timeDragTicks > 0 || rescueTicks > 0 || catching) ? n
+                : Math.min(n, Math.max(6, work.size() * 8));
         for (int i = 0; i < n; i++) {
             CursorEntity c = cursors.get(i);
             c.touch();
             c.setTier(tier);
-            if (work.isEmpty()) {
-                // idle: hover inside the player's view, like pointers resting on the screen
-                // spread on a ring around the edge of the view so the crosshair stays clear
-                double theta = Math.atan2(c.jy, c.jx) + ticks * 0.004 + Math.sin(ticks * 0.03 + i) * 0.05;
-                double ring = 0.62 + 0.38 * Math.abs(c.jz);
-                double k = viewDist / 3.5;
-                c.setTarget(screenPoint(player, Math.cos(theta) * ring * 2.0 * k,
-                        Math.sin(theta) * ring * 1.1 * k + Math.sin(ticks * 0.07 + i) * 0.04, viewDist));
+            c.setOwnerId(player.getId());
+            Vec3d dock = dockPoint(player, c);
+            if (i >= workers) {
+                // go home to the screen: fly back toward the camera, then become a HUD sprite
                 c.setClicking(false);
+                if (c.isDocked()) {
+                    c.setPosition(dock);
+                } else {
+                    c.setTarget(dock);
+                    if (c.getPos().squaredDistanceTo(dock) < 0.7 * 0.7) {
+                        c.setDocked(true);
+                        c.setPosition(dock);
+                    }
+                }
             } else {
+                if (c.isDocked()) {
+                    // leap out of the screen into the world
+                    c.setPosition(dock);
+                    c.setDocked(false);
+                }
                 Vec3d p = work.get(i % work.size());
-                double spread = timeDragTicks > 0 ? 1.6 : 0.55;
-                Vec3d t = p.add(c.jx * spread, c.jy * spread * 0.6, c.jz * spread);
+                double spread = timeDragTicks > 0 ? 1.6 : (rescueTicks > 0 || catching) ? 0.45 : 0.55;
+                Vec3d t = p.add(c.jx() * spread, c.jy() * spread * 0.6, c.jz() * spread);
                 c.setTarget(t);
                 boolean near = c.getPos().squaredDistanceTo(t) < 2.5;
                 c.setClicking(near && ((ticks + i) % 6) < 2);
@@ -155,18 +193,13 @@ public class SwarmController {
         }
     }
 
-    private static Vec3d screenPoint(ServerPlayerEntity player, double right, double up) {
-        return screenPoint(player, right, up, 3.5);
+    /** The point on the "screen plane" where this cursor rests (matches its HUD position). */
+    private static Vec3d dockPoint(ServerPlayerEntity player, CursorEntity c) {
+        return screenPoint(player, c.slotX() * TAN_H * DOCK_DIST, c.slotY() * TAN_V * DOCK_DIST, DOCK_DIST);
     }
 
-    /** Distance to the first wall straight ahead, so idle cursors never hide inside blocks. */
-    private static double computeViewDist(ServerPlayerEntity player, ServerWorld world) {
-        Vec3d eye = player.getEyePos();
-        Vec3d end = eye.add(player.getRotationVec(1.0f).multiply(3.5));
-        BlockHitResult hit = world.raycast(new RaycastContext(eye, end,
-                RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, player));
-        if (hit.getType() == HitResult.Type.MISS) return 3.5;
-        return MathHelper.clamp(hit.getPos().distanceTo(eye) - 0.4, 1.2, 3.5);
+    private static Vec3d screenPoint(ServerPlayerEntity player, double right, double up) {
+        return screenPoint(player, right, up, 3.5);
     }
 
     /** A point in front of the eyes, shifted right/up in camera space. */
@@ -197,7 +230,7 @@ public class SwarmController {
 
     public void setPickup(ServerPlayerEntity player, boolean on) {
         pickupItems = on;
-        Settings.put(owner, autoGather, pickupItems, autoCraft);
+        saveSettings();
         player.sendMessage(Text.literal(on ? "🖱 아이템 줍기: 켜짐" : "🖱 아이템 줍기: 꺼짐")
                 .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
     }
@@ -205,14 +238,25 @@ public class SwarmController {
     public void setAutoGather(ServerPlayerEntity player, boolean on) {
         autoGather = on;
         if (!on) mineQueue.clear();
-        Settings.put(owner, autoGather, pickupItems, autoCraft);
+        saveSettings();
         player.sendMessage(Text.literal(on ? "🖱 자동 채집: 켜짐" : "🖱 자동 채집: 꺼짐")
+                .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
+    }
+
+    private void saveSettings() {
+        Settings.put(owner, autoGather, pickupItems, autoCraft, autoAttack);
+    }
+
+    public void setAutoAttack(ServerPlayerEntity player, boolean on) {
+        autoAttack = on;
+        saveSettings();
+        player.sendMessage(Text.literal(on ? "🖱 자동 공격: 켜짐" : "🖱 자동 공격: 꺼짐 (내가 때린 대상만 도와요)")
                 .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
     }
 
     public void setAutoCraft(ServerPlayerEntity player, boolean on) {
         autoCraft = on;
-        Settings.put(owner, autoGather, pickupItems, autoCraft);
+        saveSettings();
         player.sendMessage(Text.literal(on ? "🖱 자동 제작: 켜짐" : "🖱 자동 제작: 꺼짐")
                 .formatted(on ? Formatting.GREEN : Formatting.GRAY), true);
     }
@@ -276,14 +320,12 @@ public class SwarmController {
         cursors.removeIf(c -> c.isRemoved() || c.getWorld() != world);
         while (cursors.size() < desired) {
             CursorEntity c = new CursorEntity(CursorMod.CURSOR, world);
-            c.setPosition(screenPoint(player, (world.random.nextDouble() - 0.5) * 3, (world.random.nextDouble() - 0.5) * 1.6));
             c.setTier(tier);
+            c.setOwnerId(player.getId());
+            c.setPosition(dockPoint(player, c));
+            c.setDocked(true);   // new cursors appear on the screen
             c.touch();
             world.spawnEntity(c);
-            if (initialized) {
-                Vec3d at = c.getPos();
-                world.spawnParticles(ParticleTypes.END_ROD, at.x, at.y, at.z, 4, 0.05, 0.05, 0.05, 0.03);
-            }
             cursors.add(c);
         }
         while (cursors.size() > desired) {
@@ -299,7 +341,8 @@ public class SwarmController {
 
     public String describe() {
         return "커서 " + cursors.size() + "개 · 등급: " + TIER_NAMES[tier] + " · 자동 채집: " + (autoGather ? "켜짐" : "꺼짐")
-                + " · 아이템 줍기: " + (pickupItems ? "켜짐" : "꺼짐") + " · 자동 제작: " + (autoCraft ? "켜짐" : "꺼짐");
+                + " · 아이템 줍기: " + (pickupItems ? "켜짐" : "꺼짐") + " · 자동 제작: " + (autoCraft ? "켜짐" : "꺼짐")
+                + " · 자동 공격: " + (autoAttack ? "켜짐" : "꺼짐");
     }
 
     // ------------------------------------------------------------------ combat
@@ -309,14 +352,19 @@ public class SwarmController {
         double range = end ? 96 : 16;
         Box box = player.getBoundingBox().expand(range);
 
+        // at low health the cursors fight anything nearby, even behind the player
+        boolean desperate = player.getHealth() <= 6f;
+        Box nearBox = player.getBoundingBox().expand(8);
         List<Entity> targets = new ArrayList<>();
-        targets.addAll(world.getEntitiesByClass(LivingEntity.class, box, e ->
-                e instanceof Monster && e.isAlive()
-                        && !(e instanceof Angerable a && !a.hasAngerTime())
-                        && inView(player, aimPoint(e))
-                        && (e instanceof EnderDragonEntity || player.canSee(e))));
-        if (end) targets.addAll(world.getEntitiesByClass(EndCrystalEntity.class, box,
-                e -> e.isAlive() && inView(player, e.getPos())));
+        if (autoAttack || desperate) {
+            targets.addAll(world.getEntitiesByClass(LivingEntity.class, desperate && !autoAttack ? nearBox : box, e ->
+                    e instanceof Monster && e.isAlive()
+                            && !(e instanceof Angerable a && !a.hasAngerTime())
+                            && ((desperate && e.squaredDistanceTo(player) < 64) || inView(player, aimPoint(e)))
+                            && (e instanceof EnderDragonEntity || player.canSee(e))));
+            if (end && autoAttack) targets.addAll(world.getEntitiesByClass(EndCrystalEntity.class, box,
+                    e -> e.isAlive() && inView(player, e.getPos())));
+        }
 
         // whatever the player just hit (even an enderman or a cow), the swarm joins in
         LivingEntity assist = assistTarget(player, range);
@@ -348,6 +396,10 @@ public class SwarmController {
             } else if (t instanceof LivingEntity living) {
                 living.timeUntilRegen = 0;
                 living.damage(src, dmg);
+                if (desperate && living.squaredDistanceTo(player) < 16) {
+                    // shove attackers away from the player
+                    living.takeKnockback(0.8, player.getX() - living.getX(), player.getZ() - living.getZ());
+                }
             }
             world.spawnParticles(ParticleTypes.CRIT, p.x, p.y, p.z, 6 + near, 0.4, 0.4, 0.4, 0.2);
             click(world, BlockPos.ofFloored(p));
@@ -525,13 +577,8 @@ public class SwarmController {
     // ------------------------------------------------------------------ crafting & smelting
 
     private void tickCrafting(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
-        if (craftAnim > 0) {
-            craftAnim--;
-            // a few cursors hover where the crafting popup appears (right of the crosshair)
-            double k = viewDist / 3.5;
-            work.add(screenPoint(player, 0.9 * k, 0.2 * k, viewDist));
-            work.add(screenPoint(player, 1.3 * k, -0.1 * k, viewDist));
-        }
+        // the docked HUD cursors animate the crafting popup themselves
+        if (craftAnim > 0) craftAnim--;
         if (!autoCraft || ticks % 30 != 5 || craftAnim > 0) return;
 
         AutoCrafter.Result made = AutoCrafter.craftNext(player);
@@ -563,9 +610,9 @@ public class SwarmController {
         BlockPos c = player.getBlockPos();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
-        for (BlockPos p : BlockPos.iterate(c.add(-5, -3, -5), c.add(5, 2, 5))) {
+        for (BlockPos p : BlockPos.iterate(c.add(-2, -2, -2), c.add(2, 1, 2))) {
             FluidState f = world.getFluidState(p);
-            if (f.isOf(Fluids.LAVA) && f.isStill() && inView(player, Vec3d.ofCenter(p))) {
+            if (f.isOf(Fluids.LAVA) && f.isStill()) {
                 double d = p.getSquaredDistance(player.getPos());
                 if (d < bestDist) { bestDist = d; best = p.toImmutable(); }
             }
@@ -692,13 +739,25 @@ public class SwarmController {
     private void tickBuild(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
         int shown = 0;
         for (BuildStep s : buildQueue) {
+            if (s.source() != null) work.add(Vec3d.ofCenter(s.source()).add(0, 0.6, 0));
             work.add(Vec3d.ofCenter(s.pos()));
             if (++shown >= 2) break;
         }
-        if (ticks % 3 != 0) return;
+        BuildStep head = buildQueue.peek();
+        if (ticks % (head != null && head.source() != null ? 5 : 3) != 0) return;
         BuildStep step = buildQueue.poll();
         if (step == null) return;
         if (!world.canPlayerModifyAt(player, step.pos())) return;
+        if (step.source() != null) {
+            // water from the bucket hits the lava -> obsidian, which the cursors carry to the frame
+            BlockPos src = step.source();
+            if (world.getFluidState(src).isOf(Fluids.LAVA)) {
+                world.setBlockState(src, Blocks.OBSIDIAN.getDefaultState());
+            }
+            world.playSound(null, src, SoundEvents.BLOCK_LAVA_EXTINGUISH, SoundCategory.BLOCKS, 0.7f, 1.0f);
+            world.spawnParticles(ParticleTypes.LARGE_SMOKE, src.getX() + 0.5, src.getY() + 1, src.getZ() + 0.5,
+                    8, 0.3, 0.2, 0.3, 0.01);
+        }
         if (step.state().isOf(Blocks.FIRE)) {
             world.setBlockState(step.pos(), Blocks.FIRE.getDefaultState()); // fire inside a frame lights the portal
             world.playSound(null, step.pos(), SoundEvents.ITEM_FLINTANDSTEEL_USE, SoundCategory.BLOCKS, 1f, 1f);
@@ -709,6 +768,237 @@ public class SwarmController {
             }
         }
         click(world, step.pos());
+    }
+
+    // ------------------------------------------------------------------ auto portal from a lava pool
+
+    private void tryAutoPortal(ServerPlayerEntity player, ServerWorld world) {
+        if (autoPortalDone || !buildQueue.isEmpty() || world.getRegistryKey() != World.OVERWORLD) return;
+        if (AutoCrafter.count(player, Items.WATER_BUCKET) == 0 || AutoCrafter.count(player, Items.FLINT_AND_STEEL) == 0) return;
+        if (!player.isOnGround() || player.isInLava()) return;
+
+        BlockPos c = player.getBlockPos();
+        List<BlockPos> lava = new ArrayList<>();
+        for (BlockPos p : BlockPos.iterate(c.add(-7, -3, -7), c.add(7, 2, 7))) {
+            FluidState f = world.getFluidState(p);
+            if (f.isOf(Fluids.LAVA) && f.isStill()) lava.add(p.toImmutable());
+            if (world.getBlockState(p).isOf(Blocks.NETHER_PORTAL)) return; // already have one here
+        }
+        if (lava.size() < 10) return;
+        lava.sort(Comparator.comparingDouble((BlockPos p) -> p.getSquaredDistance(player.getPos())));
+
+        Direction facing = player.getHorizontalFacing();
+        Direction[] dirs = {facing, facing.rotateYClockwise(), facing.rotateYCounterclockwise(), facing.getOpposite()};
+        for (Direction dir : dirs) {
+            for (int dist = 2; dist <= 4; dist++) {
+                List<BuildStep> plan = planPortal(world, player, c.offset(dir, dist), dir.rotateYClockwise(), lava);
+                if (plan == null) continue;
+                buildQueue.addAll(plan);
+                autoPortalDone = true;
+                player.sendMessage(Text.literal("🖱 커서들이 용암에 물을 부어 네더 포탈을 만들고 있어요!")
+                        .formatted(Formatting.LIGHT_PURPLE), true);
+                return;
+            }
+        }
+    }
+
+    /** A 4x5 portal frame (no corners) standing at base, cast from the given lava blocks; null if the spot is bad. */
+    private static List<BuildStep> planPortal(ServerWorld world, ServerPlayerEntity player, BlockPos base,
+                                              Direction right, List<BlockPos> lava) {
+        List<BuildStep> clear = new ArrayList<>();
+        List<BuildStep> frame = new ArrayList<>();
+        int li = 0;
+        for (int h = 0; h <= 4; h++) {
+            for (int w = 0; w <= 3; w++) {
+                BlockPos p = base.offset(right, w - 1).up(h);
+                BlockState s = world.getBlockState(p);
+                if (!world.getFluidState(p).isEmpty()) return null;
+                float hard = s.getHardness(world, p);
+                if (!s.isAir() && (hard < 0 || hard >= 50 || world.getBlockEntity(p) != null)) return null;
+                if (player.getBoundingBox().intersects(new Box(p))) return null;
+                boolean side = w == 0 || w == 3;
+                boolean cap = h == 0 || h == 4;
+                if (side && cap) continue;
+                if (side || cap) {
+                    if (h == 0) {
+                        BlockPos below = p.down();
+                        if (!world.getBlockState(below).isSolidBlock(world, below)) return null;
+                    }
+                    if (li >= lava.size()) return null;
+                    frame.add(new BuildStep(p, Blocks.OBSIDIAN.getDefaultState(), lava.get(li++)));
+                } else if (!s.isAir()) {
+                    clear.add(new BuildStep(p, Blocks.AIR.getDefaultState()));
+                }
+            }
+        }
+        List<BuildStep> plan = new ArrayList<>(clear);
+        plan.addAll(frame);
+        plan.add(new BuildStep(base.up(1), Blocks.FIRE.getDefaultState()));
+        return plan;
+    }
+
+    // ------------------------------------------------------------------ rescue
+
+    /** Returns true while the swarm is busy saving the player (all other jobs pause). */
+    private boolean tickRescue(ServerPlayerEntity player, ServerWorld world, List<Vec3d> work) {
+        if (player.isCreative()) return false;
+        Vec3d pos = player.getPos();
+
+        // carrying the player to safety
+        if (rescueTicks > 0) {
+            float t = 1f - (rescueTicks - 1) / (float) RESCUE_DURATION;
+            float e = t * t * (3 - 2 * t);
+            Vec3d p = rescueFrom.lerp(rescueTo, e).add(0, Math.sin(Math.PI * t) * 2.5, 0);
+            player.requestTeleport(p.x, p.y, p.z);
+            player.setVelocity(Vec3d.ZERO);
+            player.velocityModified = true;
+            player.fallDistance = 0;
+            player.extinguish();
+            holdPoints(player, p, work);
+            if (--rescueTicks == 0) {
+                player.requestTeleport(rescueTo.x, rescueTo.y, rescueTo.z);
+                player.extinguish();
+                if (rescueMsg != null) player.sendMessage(Text.literal(rescueMsg).formatted(Formatting.GOLD), true);
+                world.playSound(null, player.getBlockPos(), SoundEvents.ENTITY_PLAYER_LEVELUP, SoundCategory.PLAYERS, 0.4f, 1.8f);
+            }
+            return true;
+        }
+
+        // remember the last solid, safe ground
+        if (ticks % 10 == 0 && player.isOnGround() && !player.isInLava() && !player.isOnFire()
+                && isSafeSpot(world, player.getBlockPos())) {
+            lastSafe = new Vec3d(player.getBlockX() + 0.5, player.getBlockY(), player.getBlockZ() + 0.5);
+        }
+
+        // 1) fell into lava -> lift out and carry to the nearest safe ground
+        if (player.isInLava()) {
+            BlockPos safe = findSafeSpot(world, player.getBlockPos(), 8);
+            Vec3d to = safe != null ? new Vec3d(safe.getX() + 0.5, safe.getY(), safe.getZ() + 0.5) : lastSafe;
+            if (to != null) {
+                startRescue(player, to, "🖱 커서들이 용암에서 당신을 건져냈어요!");
+                holdPoints(player, pos, work);
+                return true;
+            }
+            // nowhere to go: at least push upward
+            player.setVelocity(player.getVelocity().x, 0.5, player.getVelocity().z);
+            player.velocityModified = true;
+            holdPoints(player, pos, work);
+            return true;
+        }
+
+        // 2) falling into the void -> back to the last safe ground
+        if (pos.y < world.getBottomY() + 1 && player.getVelocity().y < 0 && lastSafe != null) {
+            startRescue(player, lastSafe, "🖱 커서들이 공허에서 당신을 끌어올렸어요!");
+            holdPoints(player, pos, work);
+            return true;
+        }
+
+        // 3) a deadly fall -> grab the player just before the ground and set them down gently
+        boolean flying = player.isFallFlying() || player.getAbilities().flying;
+        if (!catching && !flying && !player.isOnGround() && player.fallDistance > 4f
+                && player.getVelocity().y < -0.4 && !player.isTouchingWater()
+                && groundDistance(world, player) <= 5) {
+            catching = true;
+            player.sendMessage(Text.literal("🖱 커서들이 떨어지는 당신을 받아냈어요!").formatted(Formatting.GOLD), true);
+        }
+        if (catching) {
+            if (player.isOnGround() || player.isTouchingWater() || flying) {
+                catching = false;
+            } else {
+                Vec3d v = player.getVelocity();
+                player.setVelocity(v.x * 0.6, Math.max(v.y, -0.18), v.z * 0.6);
+                player.velocityModified = true;
+                player.fallDistance = 0;
+                holdPoints(player, pos, work);
+                return true;
+            }
+        }
+
+        // 4) running out of air -> pull up to the surface
+        if (player.isSubmergedInWater() && player.getAir() < 90) {
+            if (!drowningHelp) {
+                drowningHelp = true;
+                player.sendMessage(Text.literal("🖱 커서들이 당신을 물 위로 끌어올려요!").formatted(Formatting.AQUA), true);
+            }
+            player.setVelocity(player.getVelocity().x * 0.5, 0.38, player.getVelocity().z * 0.5);
+            player.velocityModified = true;
+            holdPoints(player, pos, work);
+            return true;
+        }
+        if (!player.isSubmergedInWater()) drowningHelp = false;
+
+        // 5) on fire (not in lava) -> after a moment the cursors pat the flames out
+        if (player.isOnFire()) {
+            if (++burnTicks > 20) {
+                player.extinguish();
+                burnTicks = 0;
+                world.spawnParticles(ParticleTypes.CLOUD, pos.x, pos.y + 1, pos.z, 10, 0.3, 0.5, 0.3, 0.02);
+                player.sendMessage(Text.literal("🖱 커서들이 불을 꺼줬어요!").formatted(Formatting.GOLD), true);
+            } else {
+                holdPoints(player, pos, work);
+            }
+        } else {
+            burnTicks = 0;
+        }
+        return false;
+    }
+
+    private void startRescue(ServerPlayerEntity player, Vec3d to, String msg) {
+        rescueFrom = player.getPos();
+        rescueTo = to;
+        rescueTicks = RESCUE_DURATION;
+        rescueMsg = msg;
+        catching = false;
+        player.addStatusEffect(new StatusEffectInstance(StatusEffects.FIRE_RESISTANCE, 100, 0, false, false));
+        player.extinguish();
+        player.fallDistance = 0;
+    }
+
+    /** Work points around the player's body: arms, shoulders and above the head. */
+    private static void holdPoints(ServerPlayerEntity player, Vec3d at, List<Vec3d> work) {
+        double h = player.getHeight();
+        work.add(at.add(0.45, h * 0.6, 0));
+        work.add(at.add(-0.45, h * 0.6, 0));
+        work.add(at.add(0, h * 0.6, 0.45));
+        work.add(at.add(0, h * 0.6, -0.45));
+        work.add(at.add(0, h + 0.4, 0));
+    }
+
+    private static double groundDistance(ServerWorld world, ServerPlayerEntity player) {
+        Vec3d from = player.getPos();
+        BlockHitResult hit = world.raycast(new RaycastContext(from, from.add(0, -6, 0),
+                RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.ANY, player));
+        return hit.getType() == HitResult.Type.MISS ? 99 : from.y - hit.getPos().y;
+    }
+
+    /** Solid ground below, two free blocks to stand in, no lava or fire close by. */
+    private static boolean isSafeSpot(ServerWorld world, BlockPos feet) {
+        BlockPos below = feet.down();
+        BlockState ground = world.getBlockState(below);
+        if (!ground.isSolidBlock(world, below) || ground.isOf(Blocks.MAGMA_BLOCK)) return false;
+        for (BlockPos p : new BlockPos[]{feet, feet.up()}) {
+            BlockState s = world.getBlockState(p);
+            if (!s.getCollisionShape(world, p).isEmpty() || !world.getFluidState(p).isEmpty()) return false;
+            if (s.isIn(BlockTags.FIRE)) return false;
+        }
+        for (BlockPos p : BlockPos.iterate(feet.add(-1, -1, -1), feet.add(1, 1, 1))) {
+            if (world.getFluidState(p).isOf(Fluids.LAVA) || world.getBlockState(p).isIn(BlockTags.FIRE)) return false;
+        }
+        return true;
+    }
+
+    private static BlockPos findSafeSpot(ServerWorld world, BlockPos center, int radius) {
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (BlockPos p : BlockPos.iterate(center.add(-radius, -3, -radius), center.add(radius, 6, radius))) {
+            double d = p.getSquaredDistance(center);
+            if (d >= bestDist) continue;
+            if (isSafeSpot(world, p)) {
+                bestDist = d;
+                best = p.toImmutable();
+            }
+        }
+        return best;
     }
 
     // ------------------------------------------------------------------ helpers

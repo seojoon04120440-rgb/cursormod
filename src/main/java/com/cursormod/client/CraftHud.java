@@ -31,6 +31,16 @@ public final class CraftHud {
     private static final int PANEL = 0xFFC6C6C6, LIGHT = 0xFFFFFFFF, DARK = 0xFF555555, EDGE = 0xFF000000;
     private static final int SLOT = 0xFF8B8B8B, SLOT_DARK = 0xFF373737;
 
+    /** Center of the popup while one is showing, else null (DockHud gathers cursors around it). */
+    public static float[] activeCenter(int screenW, int screenH) {
+        if (current == null) return null;
+        boolean furnace = current.kind() == 1;
+        int w = furnace ? 116 : 122, h = furnace ? 72 : 68;
+        int x = screenW / 2 + 24;
+        int y = screenH / 2 - h / 2 - 10;
+        return new float[]{x + w / 2f, y + h / 2f, w, h};
+    }
+
     public static void enqueue(CraftShowPayload p) {
         if (QUEUE.size() < 4) QUEUE.add(p);
     }

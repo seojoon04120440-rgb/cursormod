@@ -17,6 +17,7 @@ public class CursorModClient implements ClientModInitializer {
     private static KeyBinding togglePickup;
     private static KeyBinding toggleAuto;
     private static KeyBinding toggleCraft;
+    private static KeyBinding toggleAttack;
 
     @Override
     public void onInitializeClient() {
@@ -28,6 +29,8 @@ public class CursorModClient implements ClientModInitializer {
                 "key.cursormod.auto", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_J, "category.cursormod"));
         toggleCraft = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.cursormod.craft", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_L, "category.cursormod"));
+        toggleAttack = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.cursormod.attack", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_H, "category.cursormod"));
 
         ClientPlayNetworking.registerGlobalReceiver(CraftShowPayload.ID,
                 (payload, context) -> context.client().execute(() -> CraftHud.enqueue(payload)));
@@ -38,8 +41,10 @@ public class CursorModClient implements ClientModInitializer {
             while (togglePickup.wasPressed()) ClientPlayNetworking.send(new TogglePayload(TogglePayload.PICKUP));
             while (toggleAuto.wasPressed()) ClientPlayNetworking.send(new TogglePayload(TogglePayload.AUTO_GATHER));
             while (toggleCraft.wasPressed()) ClientPlayNetworking.send(new TogglePayload(TogglePayload.AUTO_CRAFT));
+            while (toggleAttack.wasPressed()) ClientPlayNetworking.send(new TogglePayload(TogglePayload.AUTO_ATTACK));
         });
 
+        HudRenderCallback.EVENT.register(DockHud::render);
         HudRenderCallback.EVENT.register(CraftHud::render);
     }
 }

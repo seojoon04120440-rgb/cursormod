@@ -3,5 +3,6 @@
   "category.cursormod": "Cursor Mod",
   "key.cursormod.pickup": "Toggle item pickup",
   "key.cursormod.auto": "Toggle auto gathering",
-  "key.cursormod.craft": "Toggle auto crafting"
+  "key.cursormod.craft": "Toggle auto crafting",
+  "key.cursormod.attack": "Toggle auto attack"
 }
